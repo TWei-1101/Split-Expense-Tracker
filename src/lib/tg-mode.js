@@ -6,8 +6,8 @@ export function detectTelegramMode() {
   // The telegram-web-app.js SDK attaches WebApp to window.Telegram.WebApp
   const tg = window.Telegram?.WebApp;
   if (!tg) return null;
-  // Detected if Telegram WebApp SDK is active (initData, platform or version present)
-  if (tg.initData || tg.platform || tg.version) return tg;
+  // The SDK exposes a default version and the 'unknown' platform in ordinary browsers.
+  if (tg.initData || (tg.platform && tg.platform !== 'unknown')) return tg;
   return null;
 }
 
