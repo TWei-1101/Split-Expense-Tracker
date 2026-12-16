@@ -83,6 +83,7 @@ import { normalizeReceiptOcrResult, mergeReceiptOcrIntoExpense, receiptOcrReview
 import { buildExpenseMemberList } from './lib/expense-members.js';
 import { commitSettlementOnce } from './lib/settlement-write.js';
 import { readLastGroupBook, rememberGroupBook, restoreLastGroupBook, manualBookUrl } from './lib/last-group-book.js';
+import { leaveGroupBook } from './lib/leave-group-book.js';
 import { createOcrRequest, ocrResponseError } from './lib/ocr-request.js';
 import { createExpenseImagePath, isGroupImagePath, deleteImageIfPresent, finalizeExpenseImageWrite, deleteRecordsWithImages } from './lib/expense-images.js';
 import { splitExpenseItems } from './lib/expense-item-split.js';
@@ -3156,6 +3157,46 @@ async function removeReceiptImage(path) {
 		  }
 		}, [db, userId, isGuest, isLoading, newGroupBookName, setError, setIsLoading, setToastMessage]);
 
+        const leaveCurrentGroupBook = () => {
+          if (!db || !userId || isGuest || isLoading || !currentCollectionId) return;
+          if (!isOnline) { setError('請恢復連線後再退出帳本。'); return; }
+          if (!groupOwner || groupOwner === userId || !groupMembers.includes(userId)) return;
+          const leavingId = currentCollectionId;
+          openConfirmModal('退出帳本',
+            `確定退出「${groupName}」嗎？帳本與既有記帳、分帳及未結清款項都會保留。退出後如需重新加入，請擁有者再次邀請。`,
+            async () => {
+              closeConfirmModal();
+              setIsLoading(true);
+              setError(null);
+              try {
+                // Prepare a fallback before revoking access, so failure cannot
+                // strand the user in a book they have already left.
+                const remainingBooks = groupBooks.filter(book => book.id !== leavingId);
+                let nextBook = remainingBooks[0];
+                if (!nextBook) {
+                  const id = await ensureDefaultGroup(db, userId);
+                  nextBook = { id, name: '分帳記帳簿', role: 'owner' };
+                  remainingBooks.push(nextBook);
+                }
+                await leaveGroupBook({
+                  uid: userId,
+                  groupRef: doc(db, `artifacts/${appId}/groups/${leavingId}`),
+                  transact: callback => runTransaction(db, callback),
+                });
+                setGroupBooks(remainingBooks);
+                setGroupOwner(null);
+                setGroupMembers([]);
+                setCurrentCollectionId(nextBook.id);
+                setCurrentCollectionShortCode(null);
+                rememberGroupBook(userId, nextBook.id);
+                window.history.replaceState(null, '', manualBookUrl(window.location.href));
+                setIsGroupBookMenuOpen(false);
+                setToastMessage('已退出帳本，既有記帳與分帳資料已保留。');
+              } catch (leaveError) {
+                setError(`退出帳本失敗：${leaveError.message}`);
+              } finally { setIsLoading(false); }
+            }, '確認退出', 'red');
+        };
 		const deleteCurrentGroupBook = () => {
           if (!isOnline) { setError('請恢復連線後再永久刪除帳本。'); return; }
 		  if (!canDeleteGroupBook({ userId, groupOwner, isGuest }) || !db || !currentCollectionId || isLoading) {
@@ -4457,6 +4498,13 @@ async function removeReceiptImage(path) {
 								</button>
 							  )}
 
+                              {!isOwner && groupOwner && groupMembers.includes(userId) && (
+                                <button type="button" onClick={leaveCurrentGroupBook}
+                                  disabled={isLoading || !isOnline}
+                                  className="mt-2 min-h-11 w-full rounded-lg border border-red-300 bg-white px-3 py-1.5 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:bg-gray-100">
+                                  退出目前帳本
+                                </button>
+                              )}
 							  {isCreatingGroupBook && (
 								<form onSubmit={createGroupBook} className="mt-3 flex flex-col gap-2 border-t border-primaryColor-100 pt-3">
 								  <label htmlFor="new-group-book-name" className="text-sm font-semibold text-primaryColor-800">新帳本名稱</label>
