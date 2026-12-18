@@ -3160,7 +3160,7 @@ async function removeReceiptImage(path) {
         const leaveCurrentGroupBook = () => {
           if (!db || !userId || isGuest || isLoading || !currentCollectionId) return;
           if (!isOnline) { setError('請恢復連線後再退出帳本。'); return; }
-          if (!groupOwner || groupOwner === userId || !groupMembers.includes(userId)) return;
+          if (!canLeaveCurrentBook) return;
           const leavingId = currentCollectionId;
           openConfirmModal('退出帳本',
             `確定退出「${groupName}」嗎？帳本與既有記帳、分帳及未結清款項都會保留。退出後如需重新加入，請擁有者再次邀請。`,
@@ -4425,6 +4425,8 @@ async function removeReceiptImage(path) {
             );
           }
           const isOwner = userId === groupOwner;  // ✅ 只有 owner 才能管理共享/成員
+          const currentListedBook = groupBooks.find(book => book.id === currentCollectionId);
+          const canLeaveCurrentBook = !isGuest && !isOwner && currentListedBook?.role === 'member';
 		  return (
             <div className="min-h-screen bg-gray-50 p-4 sm:p-8">
               <div className="max-w-4xl mx-auto">
@@ -4461,7 +4463,7 @@ async function removeReceiptImage(path) {
 							  <label htmlFor="group-book-switcher" className="text-sm font-semibold text-gray-700">選擇帳本</label>
 							  <select
 								id="group-book-switcher"
-								value={currentCollectionId || ''}
+								value={currentListedBook?.id || ''}
 								onChange={(event) => {
 								  switchGroupBook(event.target.value);
 								  setToastMessage('');
@@ -4470,7 +4472,7 @@ async function removeReceiptImage(path) {
 								disabled={isGroupBooksLoading || isLoading}
 								className="mt-1 min-h-11 w-full rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-800 focus:border-primaryColor-500 focus:outline-none focus:ring-2 focus:ring-primaryColor-200 disabled:cursor-not-allowed disabled:bg-gray-100"
 							  >
-								{isGroupBooksLoading && <option value={currentCollectionId || ''}>載入帳本中…</option>}
+								{!currentListedBook && <option value="" disabled>{isGroupBooksLoading ? '載入帳本中…' : '請選擇帳本'}</option>}
 								{groupBooks.map((book) => (
 								  <option key={book.id} value={book.id}>
 									{book.name}（{book.role === 'owner' ? '擁有者' : '受邀'}）
@@ -4498,7 +4500,7 @@ async function removeReceiptImage(path) {
 								</button>
 							  )}
 
-                              {!isOwner && groupOwner && groupMembers.includes(userId) && (
+                              {canLeaveCurrentBook && (
                                 <button type="button" onClick={leaveCurrentGroupBook}
                                   disabled={isLoading || !isOnline}
                                   className="mt-2 min-h-11 w-full rounded-lg border border-red-300 bg-white px-3 py-1.5 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:bg-gray-100">

@@ -46,10 +46,14 @@ test('exit UI confirms, requires membership, and remembers fallback only after s
   const handler = source.slice(source.indexOf('const leaveCurrentGroupBook'), source.indexOf('const deleteCurrentGroupBook'));
   assert.match(handler, /openConfirmModal\('退出帳本'/);
   assert.match(handler, /if \(!isOnline\)/);
-  assert.match(handler, /groupOwner === userId \|\| !groupMembers.includes\(userId\)/);
+  assert.match(handler, /if \(!canLeaveCurrentBook\) return;/);
   assert.ok(handler.indexOf('await ensureDefaultGroup') < handler.indexOf('await leaveGroupBook'));
   assert.ok(handler.indexOf('await leaveGroupBook') < handler.indexOf('rememberGroupBook'));
   assert.match(handler, /manualBookUrl/);
   assert.doesNotMatch(handler, /deleteDoc|saveMembers|deleteObject/);
-  assert.match(source, /!isOwner && groupOwner && groupMembers.includes\(userId\) &&/);
+  assert.match(source, /const currentListedBook = groupBooks\.find\(book => book\.id === currentCollectionId\)/);
+  assert.match(source, /const canLeaveCurrentBook = !isGuest && !isOwner && currentListedBook\?\.role === 'member'/);
+  assert.match(source, /\{canLeaveCurrentBook &&/);
+  assert.match(source, /value=\{currentListedBook\?\.id \|\| ''\}/);
+  assert.match(source, /!currentListedBook && <option value="" disabled>/);
 });
