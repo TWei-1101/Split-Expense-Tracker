@@ -12,7 +12,7 @@ from server import parse_document, extract_text
 
 
 def response(data):
-    return io.BytesIO(json.dumps({"content": [{"text": json.dumps(data)}]}).encode())
+    return io.BytesIO(json.dumps({"content": [{"type": "text", "text": json.dumps(data)}]}).encode())
 
 
 class KoreanReceiptTests(unittest.TestCase):

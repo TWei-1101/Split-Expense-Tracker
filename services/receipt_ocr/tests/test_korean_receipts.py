@@ -26,7 +26,7 @@ def parse_with_model(text, payload):
     """Run parse_receipt_text with a mocked AI model reply (no real API call)."""
     api = MagicMock()
     api.return_value.__enter__.return_value.read.return_value = json.dumps(
-        {"content": [{"text": json.dumps(payload)}]}
+        {"content": [{"type": "text", "text": json.dumps(payload)}]}
     ).encode()
     with patch("parser._get_minimax_key", return_value="test"), patch("urllib.request.urlopen", api):
         return parse_receipt_text(text, extract_items=True)

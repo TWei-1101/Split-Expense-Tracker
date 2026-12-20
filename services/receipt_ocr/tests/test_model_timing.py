@@ -18,12 +18,12 @@ import server
 
 def reply(payload, local=False):
     text = json.dumps(payload)
-    body = {"choices": [{"message": {"content": text}}]} if local else {"content": [{"text": text}]}
+    body = {"choices": [{"message": {"content": text}}]} if local else {"content": [{"type": "text", "text": text}]}
     return io.BytesIO(json.dumps(body).encode())
 
 
 class ModelTests(unittest.TestCase):
-    @patch.dict(os.environ, {"MINIMAX_API_KEY": "  "})
+    @patch.dict(os.environ, {"MINIMAX_API_KEY": "  ", "MINIMAX_API_KEY_FILE": ""})
     def test_legacy_key_and_local_startup(self):
         config = {"models": {"providers": {"minimax": {"apiKey": "legacy-secret"}}}}
         with patch("builtins.open", mock_open(read_data=json.dumps(config))):
@@ -37,7 +37,7 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(api.call_args.args[0].host, "127.0.0.1:8000")
         self.assertEqual(log.getvalue().splitlines(), ["MiniMax key not configured, using local model"])
 
-    @patch.dict(os.environ, {"MINIMAX_API_KEY": "env-secret"})
+    @patch.dict(os.environ, {"MINIMAX_API_KEY": "env-secret", "MINIMAX_MODEL": ""})
     def test_request_timing_and_env_key(self):
         handler = server.make_handler(token_verifier=lambda _: {"uid": "private-user"})
         document = {"text": "private-shop\n합계 100원", "engine": "apple-vision", "lines": []}
@@ -67,9 +67,9 @@ class ModelTests(unittest.TestCase):
         for stage in ("decode", "vision", "rapidocr", "extract", "translate", "total"):
             self.assertGreaterEqual(record[stage + "_ms"], 0)
         for stage in ("extract", "translate"):
-            self.assertEqual(record[stage + "_models"], ["MiniMax-Text-01"])
+            self.assertEqual(record[stage + "_models"], ["MiniMax-M2.5"])
 
-    @patch.dict(os.environ, {"MINIMAX_API_KEY": "env-secret"})
+    @patch.dict(os.environ, {"MINIMAX_API_KEY": "env-secret", "MINIMAX_MODEL": ""})
     def test_model_failure_does_not_log_exception_contents(self):
         log = io.StringIO()
         with redirect_stdout(log), patch("urllib.request.urlopen", side_effect=[

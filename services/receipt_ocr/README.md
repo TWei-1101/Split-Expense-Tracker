@@ -54,21 +54,33 @@ over supported model suggestions, with TWD as the final default.
 
 ## Model configuration and request timing
 
-The service reads `MINIMAX_API_KEY` first. If it is blank or missing, it checks
-`models.providers.minimax.apiKey` in `/Users/twei/.openclaw/openclaw.json`.
-Without either key, extraction and translation use local oMLX. Startup prints
-`MiniMax key not configured, using local model`. Failed MiniMax extraction
-also falls back to oMLX.
+Both extraction and name translation default to `MiniMax-M2.5`. Set
+`MINIMAX_MODEL` to override the model for both stages. The Anthropic response
+parser reads the first `text` block and skips `thinking` blocks.
 
-For launchd, edit the installed user plist privately. Add the following entry
-inside the existing `EnvironmentVariables` dictionary, creating the dictionary
-if absent. Replace the placeholder locally and restrict the file to the owner.
-Never commit or share the populated plist. Changes take effect when the agent
-is reloaded during an approved maintenance window.
+Credential lookup stops at the first usable source.
+
+1. `MINIMAX_API_KEY` in the service environment.
+2. `MINIMAX_API_KEY_FILE`, pointing to a single plain-text key or an OpenCode
+   `auth.json` containing the key at `minimax-coding-plan.key`.
+3. `models.providers.minimax.apiKey` in `/Users/twei/.openclaw/openclaw.json`.
+
+Missing, unreadable or malformed key files fall through to the legacy setting.
+Without a key the service prints `MiniMax key not configured, using local model`
+and uses local oMLX. MiniMax HTTP 4xx/5xx errors produce one additional log
+line with the stage and status code. The failed stage retries locally.
+After extraction falls back to oMLX, translation also stays local.
+
+For launchd, put the absolute path in the installed agent's
+`EnvironmentVariables` dictionary. Keep the credential file readable only
+by the service account. Never copy its contents into the plist or repository.
+The following example takes effect only after an approved agent reload.
 
 ```xml
-<key>MINIMAX_API_KEY</key>
-<string>REPLACE_LOCALLY</string>
+<key>MINIMAX_API_KEY_FILE</key>
+<string>/absolute/path/to/auth.json</string>
+<key>MINIMAX_MODEL</key>
+<string>MiniMax-M2.5</string>
 ```
 
 Each POST writes one `ocr_timing` JSON line with HTTP status, `decode_ms`,
