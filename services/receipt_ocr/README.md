@@ -35,3 +35,19 @@ Run offline regression tests with `python -m unittest discover -s services/recei
 - `/healthz` reports the Git revision captured when the handler starts and the concurrency cap. It is a liveness check, not an AI-model or Firebase readiness guarantee. After updating/restarting Mac mini, compare its revision with the intended commit.
 - GitHub Actions runs frontend and offline backend tests. Missing deployment credentials or Pages deployment errors fail the job. A post-deploy check requires the custom domain's `deployment.json` to match the commit; a stale CDN or incorrect domain configuration is reported as failure.
 - Pages deployment only updates the website. It does not deploy Firebase rules or update/restart the separate Mac mini OCR service. No SSH access has been configured by this change.
+
+## Korean receipts
+
+Apple Vision uses automatic language detection with Japanese, Traditional Chinese,
+English and Korean (ko-KR) where supported. To check Korean recognition locally
+on macOS with Pillow, PyObjC and AppleSDGothicNeo installed, run
+`~/.venvs/receipt-ocr/bin/python services/receipt_ocr/verify_korean_vision.py`
+from the repository root. It generates a temporary receipt and checks the OCR
+directly without starting the HTTP service or calling a translation model.
+
+The configured RapidOCR fallback does not support Korean. If it retains Hangul,
+₩, ￦ or KRW, the response includes `needsReview: true` and a `warnings` array.
+If all markers are lost, this warning cannot be guaranteed. Korean item names
+are translated to Taiwanese Traditional Chinese. Failed translations keep the
+original name and flag the response for review. Currency rules take priority
+over supported model suggestions, with TWD as the final default.

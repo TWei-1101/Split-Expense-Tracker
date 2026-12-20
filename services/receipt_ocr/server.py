@@ -10,7 +10,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tempfile import NamedTemporaryFile
 
-from parser import parse_receipt_text
+from parser import HANGUL, parse_receipt_text
 from receipt_quality import build_document
 from admission import Admission
 
@@ -83,8 +83,15 @@ def extract_text_apple_vision(image_path: str) -> dict | None:
 
         url = NSURL.fileURLWithPath_(target_path)
         req = Vision.VNRecognizeTextRequest.alloc().init()
-        req.setRecognitionLanguages_(["ja-JP", "zh-Hant", "en-US"])
         req.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
+        languages = ["ja-JP", "zh-Hant", "en-US", "ko-KR"]
+        if hasattr(req, "supportedRecognitionLanguagesAndReturnError_"):
+            supported, error = req.supportedRecognitionLanguagesAndReturnError_(None)
+            if supported and not error:
+                languages = [lang for lang in languages if lang in supported]
+        req.setRecognitionLanguages_(languages)
+        if hasattr(req, "setAutomaticallyDetectsLanguage_"):
+            req.setAutomaticallyDetectsLanguage_(True)
         req.setUsesLanguageCorrection_(True)
 
         handler = Vision.VNImageRequestHandler.alloc().initWithURL_options_(url, None)
@@ -133,7 +140,7 @@ def extract_text(image_path: str) -> dict:
     except Exception:
         pass
 
-    # 1. On macOS, Apple Vision OCR has superior accuracy for Japanese, Traditional Chinese, and English
+    # 1. On macOS, Apple Vision OCR has superior accuracy for Korean, Japanese, Traditional Chinese, and English
     vision_text = extract_text_apple_vision(image_path)
     if vision_text:
         return vision_text
@@ -157,6 +164,22 @@ def extract_text(image_path: str) -> dict:
         boxes.append({"text": str(row[1]), "confidence": float(row[2]),
                       "x": min(xs), "y": min(ys), "w": max(xs) - min(xs), "h": max(ys) - min(ys)})
     return build_document(boxes, "rapidocr")
+
+
+def parse_document(document):
+    ocr_text = document["text"] if isinstance(document, dict) else document
+    fields = parse_receipt_text(ocr_text, extract_items=True)
+    if isinstance(document, dict):
+        fields["ocr"] = document
+        if document.get("engine") == "rapidocr" and (
+                HANGUL.search(ocr_text) or any(marker in ocr_text.upper() for marker in ("₩", "￦", "KRW"))):
+            fields.setdefault("warnings", []).append("RapidOCR 不支援韓文，請核對收據內容與金額。")
+        low_confidence = any(box.get("confidence", 1) < 0.8
+                             for line in document.get("lines", []) for box in line["boxes"])
+        if low_confidence:
+            fields.setdefault("warnings", []).append("部分收據文字辨識信心偏低，請對照原圖確認品名與數字。")
+    fields["needsReview"] = bool(fields.get("warnings"))
+    return fields
 
 
 def make_handler(token_verifier=verify_firebase_id_token, ocr=extract_text, admission=None):
@@ -259,15 +282,7 @@ def make_handler(token_verifier=verify_firebase_id_token, ocr=extract_text, admi
                     image_file.write(image)
                     image_file.flush()
                     document = ocr(image_file.name)
-                    ocr_text = document["text"] if isinstance(document, dict) else document
-                    fields = parse_receipt_text(ocr_text, extract_items=True)
-                    if isinstance(document, dict):
-                        fields["ocr"] = document
-                        low_confidence = any(box.get("confidence", 1) < 0.8
-                                             for line in document.get("lines", []) for box in line["boxes"])
-                        if low_confidence:
-                            fields.setdefault("warnings", []).append("部分收據文字辨識信心偏低，請對照原圖確認品名與數字。")
-                    fields["needsReview"] = bool(fields.get("warnings"))
+                    fields = parse_document(document)
             except RuntimeError as error:
                 self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(error)})
                 return
