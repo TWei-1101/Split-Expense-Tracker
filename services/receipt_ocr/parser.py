@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 import math
+import os
+from request_timing import stage
 from receipt_quality import receipt_warnings
 
 HANGUL = re.compile(r"[가-힣ㄱ-ㅎㅏ-ㅣᄀ-ᇿ]")
@@ -463,17 +465,18 @@ def _total_with_source(lines: list[str]) -> tuple[int | float | None, bool]:
 
 
 def _get_minimax_key() -> str | None:
-    for p in ["/Users/twei/.openclaw/openclaw.json"]:
-        try:
-            import json
-            with open(p) as f:
-                cfg = json.load(f)
-            k = cfg.get("models", {}).get("providers", {}).get("minimax", {}).get("apiKey")
-            if k:
-                return k
-        except Exception:
-            pass
-    return None
+    import json
+
+    key = os.environ.get("MINIMAX_API_KEY", "").strip()
+    if key:
+        return key
+    try:
+        with open("/Users/twei/.openclaw/openclaw.json") as config:
+            cfg = json.load(config)
+        key = cfg.get("models", cfg).get("providers", {}).get("minimax", {}).get("apiKey")
+        return (key.strip() or None) if isinstance(key, str) else None
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def translate_japanese_items(items_to_translate: list[str], key: str | None = None) -> list[str]:
@@ -515,7 +518,7 @@ def translate_japanese_items(items_to_translate: list[str], key: str | None = No
                  if key else {"Content-Type": "application/json"}),
     )
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with stage("translate", payload["model"]), urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             raw = (data["content"][0]["text"] if key else data["choices"][0]["message"]["content"]).strip()
             m = re.search(r"\[\s*.*?\s*\]", raw, re.DOTALL)
@@ -524,8 +527,8 @@ def translate_japanese_items(items_to_translate: list[str], key: str | None = No
                 if (isinstance(res, list) and len(res) == len(items_to_translate)
                         and all(isinstance(x, str) and x.strip() for x in res)):
                     return [x.strip() for x in res]
-    except Exception as e:
-        print("Second pass translation error:", e)
+    except Exception:
+        pass
     return items_to_translate
 
 
@@ -813,15 +816,14 @@ def extract_structured_receipt(ocr_text: str) -> dict:
                 data=json.dumps(payload).encode("utf-8"),
                 headers={"Content-Type": "application/json", "x-api-key": minimax_key, "anthropic-version": "2023-06-01"},
             )
-            with urllib.request.urlopen(req, timeout=55) as resp:
+            with stage("extract", payload["model"]), urllib.request.urlopen(req, timeout=55) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 raw = data["content"][0]["text"].strip()
-                res = parse_payload(raw)
-                if any(res.get(k) for k in ("items", "description", "currency", "originalAmount")):
-                    print(f"Extracted structured receipt via MiniMax (primary): {res.get('description', '')}, items={len(res.get('items', []))}", flush=True)
-                    return res
-        except Exception as mm_err:
-            print(f"MiniMax failed ({mm_err}), falling back to local omlx...", flush=True)
+            res = parse_payload(raw)
+            if any(res.get(k) for k in ("items", "description", "currency", "originalAmount")):
+                return res
+        except Exception:
+            pass
 
     try:
         payload = {
@@ -834,15 +836,14 @@ def extract_structured_receipt(ocr_text: str) -> dict:
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with stage("extract", payload["model"]), urllib.request.urlopen(req, timeout=30) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             raw = data["choices"][0]["message"]["content"].strip()
-            res = parse_payload(raw)
-            if any(res.get(k) for k in ("items", "description", "currency", "originalAmount")):
-                print(f"Extracted structured receipt via local omlx fallback: {res.get('description', '')}, items={len(res.get('items', []))}", flush=True)
-                return res
-    except Exception as omlx_err:
-        print(f"Local omlx fallback failed: {omlx_err}", flush=True)
+        res = parse_payload(raw)
+        if any(res.get(k) for k in ("items", "description", "currency", "originalAmount")):
+            return res
+    except Exception:
+        pass
 
     return {}
 

@@ -10,7 +10,8 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tempfile import NamedTemporaryFile
 
-from parser import HANGUL, parse_receipt_text
+from parser import HANGUL, _get_minimax_key, parse_receipt_text
+from request_timing import request_timing, stage
 from receipt_quality import build_document
 from admission import Admission
 
@@ -118,8 +119,8 @@ def extract_text_apple_vision(image_path: str) -> dict | None:
                 return None
 
             return build_document(boxes, "apple-vision")
-    except Exception as e:
-        print(f"Apple Vision OCR error: {e}", flush=True)
+    except Exception:
+        return None
     finally:
         if os.path.exists(enhanced_path):
             try:
@@ -129,8 +130,7 @@ def extract_text_apple_vision(image_path: str) -> dict | None:
     return None
 
 
-def extract_text(image_path: str) -> dict:
-    global _rapid_engine
+def _decode_image(image_path: str):
     try:
         from PIL import Image, ImageOps
         with Image.open(image_path) as img:
@@ -140,12 +140,21 @@ def extract_text(image_path: str) -> dict:
     except Exception:
         pass
 
-    # 1. On macOS, Apple Vision OCR has superior accuracy for Korean, Japanese, Traditional Chinese, and English
-    vision_text = extract_text_apple_vision(image_path)
+
+def extract_text(image_path: str) -> dict:
+    with stage("decode"):
+        _decode_image(image_path)
+    with stage("vision"):
+        vision_text = extract_text_apple_vision(image_path)
     if vision_text:
         return vision_text
 
-    # 2. Fallback to RapidOCR
+    with stage("rapidocr"):
+        return _extract_rapidocr(image_path)
+
+
+def _extract_rapidocr(image_path: str) -> dict:
+    global _rapid_engine
     try:
         from rapidocr_onnxruntime import RapidOCR
     except ImportError as error:
@@ -202,15 +211,19 @@ def make_handler(token_verifier=verify_firebase_id_token, ocr=extract_text, admi
                 self.send_header("Vary", "Origin")
 
         def _json(self, status, payload):
+            if self.command == "POST":
+                self._timing["status"] = int(status)
             self.send_response(status)
             self._cors()
+            body = json.dumps(payload).encode("utf-8")
+            self.send_header("Content-Length", str(len(body)))
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             if status == HTTPStatus.TOO_MANY_REQUESTS:
                 self.send_header("Retry-After", "60" if payload.get('error') == 'rate_limited' else "10")
             self.end_headers()
             try:
-                self.wfile.write(json.dumps(payload).encode("utf-8"))
+                self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError):
                 pass  # A cancelled browser request must not crash the worker.
 
@@ -229,11 +242,15 @@ def make_handler(token_verifier=verify_firebase_id_token, ocr=extract_text, admi
             self._json(HTTPStatus.OK, {"status": "ok", "revision": revision, "ocrConcurrency": admission.capacity}) if self.path == "/healthz" else self._json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 
         def do_POST(self):
+            with request_timing() as timing:
+                self._handle_post(timing)
+
+        def _handle_post(self, timing):
+            self._timing = timing
             if self.path != "/v1/receipts:parse":
                 self._json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
                 return
             if not allowed_origin(self.headers.get("Origin")):
-                print(f"[{self.date_time_string()}] Forbidden origin: {self.headers.get('Origin')}", flush=True)
                 self._json(HTTPStatus.FORBIDDEN, {"error": "origin_not_allowed"})
                 return
             try:
@@ -241,12 +258,10 @@ def make_handler(token_verifier=verify_firebase_id_token, ocr=extract_text, admi
                 uid = identity.get('uid') or identity.get('sub')
                 if not uid:
                     raise PermissionError('missing_user_id')
-            except PermissionError as err:
-                print(f"[{self.date_time_string()}] Unauthorized: {err}", flush=True)
+            except PermissionError:
                 self._json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
                 return
-            except Exception as err:
-                print(f"[{self.date_time_string()}] Auth unavailable: {err}", flush=True)
+            except Exception:
                 self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "auth_unavailable"})
                 return
             try:
@@ -256,7 +271,6 @@ def make_handler(token_verifier=verify_firebase_id_token, ocr=extract_text, admi
             content_type = self.headers.get("Content-Type")
             error = validate_upload(content_type, length)
             if error:
-                print(f"[{self.date_time_string()}] Upload rejected: {error} (length={length}, type={content_type})", flush=True)
                 status = HTTPStatus.REQUEST_ENTITY_TOO_LARGE if error == "payload_too_large" else HTTPStatus.UNSUPPORTED_MEDIA_TYPE
                 self._json(status, {"error": error})
                 return
@@ -294,6 +308,8 @@ def make_handler(token_verifier=verify_firebase_id_token, ocr=extract_text, admi
 
 
 def main():
+    if not _get_minimax_key():
+        print("MiniMax key not configured, using local model", flush=True)
     server = ThreadingHTTPServer((os.environ.get("RECEIPT_OCR_HOST", "127.0.0.1"), int(os.environ.get("RECEIPT_OCR_PORT", "8788"))), make_handler())
     server.serve_forever()
 

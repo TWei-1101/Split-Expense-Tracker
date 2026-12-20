@@ -21,7 +21,7 @@ RapidOCR is local. The image is written to a temporary file only while OCR runs 
 
 - Apple Vision is preferred; RapidOCR is the fallback. Both keep word boxes and confidence in the response's `ocr` object. Apple coordinates are normalized; RapidOCR coordinates are pixels. Rows are grouped relative to text height to avoid merging adjacent lines on tall receipts.
 - The extraction model receives ordered original text, not the image, and extracts original item names, quantities and line subtotals. Translation is a separate name-only request; it cannot change the numeric fields. Existing known-product translations remain available. Translation failure retains the original name.
-- `warnings` and `needsReview` report missing items, low OCR confidence (threshold 0.8), conflicting totals and unfinished kana translation. The frontend shows these messages before saving. Confidence scores are engine-specific heuristics, not calibrated accuracy percentages.
+- `warnings` and `needsReview` report missing items, low OCR confidence (threshold 0.8), conflicting totals and unfinished kana or Hangul translation. The frontend shows these messages before saving. Confidence scores are engine-specific heuristics, not calibrated accuracy percentages.
 - Printed totals are not overwritten to match item sums or AI totals. Tax/discount/service-charge differences require manual confirmation. A missing total may be provisionally inferred, with a review warning. OCR evidence is not persisted as an expense by the frontend.
 - Text is still sent to the configured MiniMax service, or local oMLX fallback. No new image-model service is used. Separate translation can add latency and token usage.
 
@@ -51,3 +51,29 @@ If all markers are lost, this warning cannot be guaranteed. Korean item names
 are translated to Taiwanese Traditional Chinese. Failed translations keep the
 original name and flag the response for review. Currency rules take priority
 over supported model suggestions, with TWD as the final default.
+
+## Model configuration and request timing
+
+The service reads `MINIMAX_API_KEY` first. If it is blank or missing, it checks
+`models.providers.minimax.apiKey` in `/Users/twei/.openclaw/openclaw.json`.
+Without either key, extraction and translation use local oMLX. Startup prints
+`MiniMax key not configured, using local model`. Failed MiniMax extraction
+also falls back to oMLX.
+
+For launchd, edit the installed user plist privately. Add the following entry
+inside the existing `EnvironmentVariables` dictionary, creating the dictionary
+if absent. Replace the placeholder locally and restrict the file to the owner.
+Never commit or share the populated plist. Changes take effect when the agent
+is reloaded during an approved maintenance window.
+
+```xml
+<key>MINIMAX_API_KEY</key>
+<string>REPLACE_LOCALLY</string>
+```
+
+Each POST writes one `ocr_timing` JSON line with HTTP status, `decode_ms`,
+`vision_ms`, `rapidocr_ms`, `extract_ms`, `translate_ms` and `total_ms`.
+Skipped stages report zero. Model request times include retries, with attempted
+model IDs in order in `extract_models` and `translate_models`. Total time also
+includes authorization, upload, parsing and response handling. The timing log
+omits credentials, user identifiers, images and receipt text.
