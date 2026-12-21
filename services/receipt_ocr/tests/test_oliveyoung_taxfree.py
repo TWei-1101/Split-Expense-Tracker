@@ -19,7 +19,7 @@ class OliveYoungTests(unittest.TestCase):
         self.document = json.loads(path.read_text())
 
     @patch("parser._get_minimax_key", return_value="test")
-    @patch("parser._model_text", return_value='["Aestura Atobarrier 365 乳霜","Medicube PDRN 粉紅胜肽","購物袋"]')
+    @patch("parser._model_text", return_value='["Aestura Atobarrier 365 乳霜","Medicube PDRN 粉紅胜肽","購物袋","Olive Young 西面Town店"]')
     def test_two_slips_and_privacy(self, model, key):
         # Add synthetic identifiers to the tax form at runtime.
         boxes = [box for line in self.document["lines"] for box in line["boxes"]]
@@ -32,7 +32,8 @@ class OliveYoungTests(unittest.TestCase):
             result = parse_document(document)
         self.assertEqual(result["originalAmount"], 66800)
         self.assertEqual(result["discount"], 3000)
-        self.assertEqual(result["description"], "올리브영 서면 타운")
+        self.assertEqual(result["description"], "Olive Young 西面Town店")
+        self.assertEqual(result["originalDescription"], "올리브영 서면 타운")
         self.assertEqual(result["currency"], "KRW")
         self.assertEqual(result["occurredAt"], "2026-12-20T20:57")
         self.assertEqual(result["items"], [
@@ -75,7 +76,7 @@ class OliveYoungTests(unittest.TestCase):
     def test_coupon_appends_to_existing_sale_discount(self):
         text = "서울식당\n메디큐브 크림 25,600\n400원 할인쿠폰 -400\n결제금액 25,200"
         raw = json.dumps({
-            "originalAmount": 25200,
+            "originalAmount": 25200, "description": "서울식당", "translatedDescription": "首爾食堂",
             "items": [{"name": "Medicube 乳霜", "originalName": "메디큐브 크림", "amount": 25600,
                        "grossAmount": 50000, "discounts": [{"label": "매가행사", "amount": 24400}]}],
         })
@@ -101,7 +102,7 @@ class OliveYoungTests(unittest.TestCase):
     def test_model_reports_pre_refund_bill(self):
         text = "서울식당\n결제금액 69,800\n즉시환급 3,000\n카드 66,800"
         with patch("parser.extract_structured_receipt", return_value={
-            "originalAmount": 69800, "items": [{"name": "晚餐", "amount": 69800}],
+            "originalAmount": 69800, "description": "서울식당", "translatedDescription": "首爾食堂", "items": [{"name": "晚餐", "amount": 69800}],
         }):
             fields = parse_receipt_text(text, extract_items=True)
         self.assertEqual(fields["originalAmount"], 66800)

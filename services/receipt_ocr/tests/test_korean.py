@@ -44,13 +44,13 @@ class KoreanReceiptTests(unittest.TestCase):
     @patch("parser._get_minimax_key", return_value="test")
     def test_name_only_translation(self, key):
         item = {"originalName": "우유 2L", "name": "우유 2L", "quantity": 2, "amount": 6000}
-        for reply in (["牛奶 2L"], ["牛奶 3L"], [], TimeoutError()):
+        for reply in (["牛奶 2L", "首爾"], ["牛奶 3L", "首爾"], [], TimeoutError()):
             with patch("urllib.request.urlopen", side_effect=[
                 response({"items": [item]}), reply if isinstance(reply, Exception) else response(reply)
             ]) as api:
                 result = parse_receipt_text("서울\n합계 6,000원", True)
                 self.assertIn("KRW", json.loads(api.call_args_list[0].args[0].data)["messages"][0]["content"])
-                success = reply == ["牛奶 2L"]
+                success = reply == ["牛奶 2L", "首爾"]
                 self.assertEqual(result["items"], [{**item, "name": "牛奶 2L" if success else "우유 2L"}])
                 self.assertEqual(bool(result.get("needsReview")), not success)
                 self.assertEqual(bool(result.get("warnings")), not success)

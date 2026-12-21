@@ -17,12 +17,13 @@ class KoreanPhotoTests(unittest.TestCase):
         self.document = json.loads(path.read_text())
 
     @patch("parser._get_minimax_key", return_value="test")
-    @patch("parser._model_text", return_value='["植物性褪黑素軟糖","OOTD 星形痘痘貼","OOTD 星形痘痘貼 [裸米色]","進階唇部精華"]')
+    @patch("parser._model_text", return_value='["植物性褪黑素軟糖","OOTD 星形痘痘貼","OOTD 星形痘痘貼 [裸米色]","進階唇部精華","Better Me 藥局"]')
     def test_skewed_table(self, model, key):
         before = json.dumps(self.document)
         fields = parse_document(self.document)
         self.assertEqual(json.dumps(self.document), before)
-        self.assertEqual(fields["description"], "베러미약국")
+        self.assertEqual(fields["description"], "Better Me 藥局")
+        self.assertEqual(fields["originalDescription"], "베러미약국")
         self.assertEqual(fields["category"], "other")
         self.assertEqual(fields["occurredAt"], "2026-12-21T13:20")
         self.assertEqual(fields["currency"], "KRW")

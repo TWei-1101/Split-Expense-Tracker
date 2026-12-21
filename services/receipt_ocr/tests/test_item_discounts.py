@@ -15,13 +15,14 @@ class ItemDiscountTests(unittest.TestCase):
         fixture = Path(__file__).parent / "fixtures" / "kr-emart24.json"
         document = json.loads(fixture.read_text())
         with patch("parser._get_minimax_key", return_value="test"), patch(
-            "parser._model_text", return_value='["YOZM) 藍莓希臘優格13", "可口可樂) 零卡檸檬萊姆可樂50"]'
+            "parser._model_text", return_value='["YOZM) 藍莓希臘優格13", "可口可樂) 零卡檸檬萊姆可樂50","emart24 西面Urban Stay店"]'
         ) as model:
             result = parse_document(document)
         self.assertEqual(result["originalAmount"], 7500)
         self.assertEqual(result["currency"], "KRW")
         self.assertEqual(result["occurredAt"], "2026-12-21T21:29")
-        self.assertEqual(result["description"], "이마트24 R서면어반스테이점")
+        self.assertEqual(result["description"], "emart24 西面Urban Stay店")
+        self.assertEqual(result["originalDescription"], "이마트24 R서면어반스테이점")
         self.assertEqual([(i["amount"], i["quantity"]) for i in result["items"]], [(4900, 1), (2600, 2)])
         self.assertEqual(result["items"][1]["grossAmount"], 5200)
         self.assertEqual(result["items"][1]["discounts"], [{"label": "買一送一 (1+1)", "amount": 2600}])
