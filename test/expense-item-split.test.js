@@ -39,3 +39,33 @@ test('bulk and repeated splits retain later assignments and conserve total', () 
   assert.equal(again.items.reduce((sum, item) => sum + Math.round(item.amount * 100), 0), 2155);
   assert.deepEqual(again.assignments, { 0: 'A', 1: 'A', 2: 'A', 3: 'B', 4: 'B', 5: 'B' });
 });
+
+test('splitting a buy-one-get-one item carries price and discount on each portion', () => {
+  const items = [
+    { name: 'Yogurt', amount: 4900, quantity: 1 },
+    { name: 'Cola', amount: 2600, quantity: 2, grossAmount: 5200,
+      discounts: [{ label: '買一送一 (1+1)', amount: 2600 }] },
+  ];
+  for (const index of [null, 1]) {
+    const result = splitExpenseItems(items, { 0: 'A', 1: 'B' }, 'KRW', index);
+    assert.deepEqual(result.assignments, { 0: 'A', 1: 'B', 2: 'B' });
+    for (const item of result.items.slice(1)) {
+      assert.equal(item.amount, 1300);
+      assert.equal(item.grossAmount, 2600);
+      assert.deepEqual(item.discounts, [{ label: '買一送一 (1+1)', amount: 1300 }]);
+    }
+    assert.deepEqual(computeItemSplits(result.items, { 0: 'A', 1: 'B', 2: 'C' }, 'A', ['A', 'B', 'C'], 7500),
+      { A: 4900, B: 1300, C: 1300 });
+  }
+});
+
+test('the net amount and every discount conserve their currency units on rounding', () => {
+  const [first, second] = splitExpenseItems([{
+    name: 'Cola', amount: 0.01, quantity: 2, grossAmount: 0.04,
+    discounts: [{ label: 'A', amount: 0.01 }, { label: 'B', amount: 0.02 }],
+  }], {}, 'USD').items;
+  assert.deepEqual([first.amount, first.grossAmount, first.discounts], [
+    0.01, 0.03, [{ label: 'A', amount: 0.01 }, { label: 'B', amount: 0.01 }],
+  ]);
+  assert.deepEqual([second.amount, second.grossAmount, second.discounts], [0, 0.01, [{ label: 'B', amount: 0.01 }]]);
+});

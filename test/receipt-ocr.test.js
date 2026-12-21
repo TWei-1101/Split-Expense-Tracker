@@ -180,3 +180,37 @@ test('收據辨識進行時顯示鎖定遮罩且不可操作', () => {
   assert.match(appSource, /setIsReceiptScanning\?\.\(false\)/);
 });
 
+
+test('品項折扣與實付金額一起進入表單並可序列化儲存', () => {
+  const ocr = {
+    originalAmount: 7500,
+    currency: 'KRW',
+    items: [
+      { name: '優格', originalName: '요거트', amount: 4900, quantity: 1 },
+      { name: '可樂', originalName: '콜라', amount: '₩2,600', quantity: 2,
+        grossAmount: '5,200원', discounts: [{ label: ' 買一送一 (1+1) ', amount: '2,600' }] },
+    ],
+  };
+  const fields = mergeReceiptOcrIntoExpense({}, ocr);
+  const saved = JSON.parse(JSON.stringify({ items: fields.items }));
+  assert.deepEqual(saved.items, [
+    { name: '優格', originalName: '요거트', amount: 4900, quantity: 1 },
+    { name: '可樂', originalName: '콜라', amount: 2600, quantity: 2,
+      grossAmount: 5200, discounts: [{ label: '買一送一 (1+1)', amount: 2600 }] },
+  ]);
+  assert.equal(fields.originalAmount, '7500');
+});
+
+test('保留全額折抵品項並清除無法核對的折扣欄位', () => {
+  const result = normalizeReceiptOcrResult({
+    items: [
+      { name: '全額折抵', amount: 0, grossAmount: 100, discounts: [{ label: '優惠', amount: 100 }] },
+      { name: '不可核對', amount: 200, grossAmount: 300, discounts: [{ label: '優惠', amount: 50 }] },
+    ],
+  });
+  assert.deepEqual(result.items, [
+    { name: '全額折抵', originalName: '', amount: 0, quantity: 1,
+      grossAmount: 100, discounts: [{ label: '優惠', amount: 100 }] },
+    { name: '不可核對', originalName: '', amount: 200, quantity: 1 },
+  ]);
+});

@@ -96,6 +96,20 @@ const appId = 'YOUR_APP_ID';
 const SELF_PAYER_KEY = '__self__';
 const RECEIPT_OCR_ENDPOINT = import.meta.env.VITE_RECEIPT_OCR_ENDPOINT || 'https://receipt-ocr.twei-ha.com/v1/receipts:parse';
 
+function ItemDiscountDetails({ item, currency }) {
+    if (!Array.isArray(item.discounts) || !item.discounts.length) return null;
+    return (
+        <div className="mt-1 space-y-0.5 text-xs">
+            <div className="text-gray-600">原價 {currency} {Number(item.grossAmount).toLocaleString('zh-TW')}</div>
+            {item.discounts.map((discount, index) => (
+                <div key={index} className="text-red-700">
+                    {discount.label} −{currency} {Number(discount.amount).toLocaleString('zh-TW')}
+                </div>
+            ))}
+        </div>
+    );
+}
+
 function SwipeDeleteRow({ children, onDelete, disabled = false, label }) {
   const contentRef = useRef(null);
   const actionRef = useRef(null);
@@ -1776,9 +1790,10 @@ async function removeReceiptImage(path) {
                                       </>
                                     )}
                                   </div>
+                                  <ItemDiscountDetails item={item} currency={newExpense.currency} />
                                 </div>
                                 <span className="font-bold text-gray-700 flex-shrink-0">
-                                  {newExpense.currency} {Number(item.amount).toLocaleString('zh-TW')}
+                                  {item.discounts?.length ? '實付 ' : ''} {newExpense.currency} {Number(item.amount).toLocaleString('zh-TW')}
                                 </span>
                               </div>
                             ))}
@@ -1965,9 +1980,10 @@ async function removeReceiptImage(path) {
                                             </button>
                                           )}
                                         </div>
+                                        <ItemDiscountDetails item={item} currency={newExpense.currency} />
                                       </div>
                                       <span className="font-bold text-gray-800 flex-shrink-0 font-mono">
-                                        {newExpense.currency} {Number(item.amount).toLocaleString('zh-TW')}
+                                        {item.discounts?.length ? '實付 ' : ''} {newExpense.currency} {Number(item.amount).toLocaleString('zh-TW')}
                                       </span>
                                     </div>
                                     <div className="flex items-center flex-wrap gap-1.5 pt-1.5 border-t border-gray-100">
@@ -5597,9 +5613,10 @@ async function removeReceiptImage(path) {
                                   原文：{item.originalName}
                                 </div>
                               )}
+                              <ItemDiscountDetails item={item} currency={viewingItemsExpense.currency} />
                             </div>
                             <div className="text-sm font-bold text-gray-700 flex-shrink-0">
-                              {viewingItemsExpense.currency} {Number(item.amount).toLocaleString('zh-TW')}
+                              {item.discounts?.length ? '實付 ' : ''} {viewingItemsExpense.currency} {Number(item.amount).toLocaleString('zh-TW')}
                             </div>
                           </div>
                         ))}

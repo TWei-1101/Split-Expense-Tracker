@@ -70,8 +70,8 @@ function toPositiveAmount(value) {
   const normalized = value
     .trim()
     .replace(/[\s,，]/g, '')
-    .replace(/^(?:NT\$|TWD|USD|JPY|CNY|HKD|THB|EUR|CAD|VND|IDR|KRW|AUD|NOK|[¥￥$€£])/i, '')
-    .replace(/(?:yen|円)$/i, '');
+    .replace(/^(?:NT\$|TWD|USD|JPY|CNY|HKD|THB|EUR|CAD|VND|IDR|KRW|AUD|NOK|[¥￥$€£₩￦])/i, '')
+    .replace(/(?:yen|円|원)$/i, '');
   if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) return undefined;
   const amount = Number(normalized);
   return Number.isFinite(amount) && amount > 0 ? amount : undefined;
@@ -89,13 +89,27 @@ export function normalizeReceiptOcrResult(result = {}) {
   if (occurredAt) normalized.occurredAt = occurredAt;
   if (Array.isArray(result.items)) {
     const validItems = result.items
-      .map(item => ({
-        name: typeof item.name === 'string' ? item.name.trim() : '',
-        originalName: typeof item.originalName === 'string' ? item.originalName.trim() : '',
-        amount: typeof item.amount === 'number' ? item.amount : Number(item.amount) || 0,
-        quantity: typeof item.quantity === 'number' ? Math.max(1, Math.round(item.quantity)) : 1,
-      }))
-      .filter(item => (item.name || item.originalName) && item.amount > 0);
+      .filter(item => item && typeof item === 'object')
+      .map(item => {
+        const amount = item.amount === 0 || item.amount === '0' ? 0 : toPositiveAmount(item.amount);
+        const grossAmount = toPositiveAmount(item.grossAmount);
+        const discounts = Array.isArray(item.discounts) ? item.discounts.map(entry => ({
+          label: typeof entry?.label === 'string' ? entry.label.trim() : '',
+          amount: toPositiveAmount(entry?.amount),
+        })) : [];
+        const discountTotal = discounts.reduce((total, discount) => total + (discount.amount ?? 0), 0);
+        const validDiscount = grossAmount > amount && discounts.length > 0
+          && discounts.every(discount => discount.label && discount.amount !== undefined)
+          && Math.abs(grossAmount - amount - discountTotal) < 1e-8;
+        return {
+          name: typeof item.name === 'string' ? item.name.trim() : '',
+          originalName: typeof item.originalName === 'string' ? item.originalName.trim() : '',
+          amount,
+          quantity: Number.isFinite(item.quantity) ? Math.max(1, Math.round(item.quantity)) : 1,
+          ...(validDiscount ? { grossAmount, discounts } : {}),
+        };
+      })
+      .filter(item => (item.name || item.originalName) && (item.amount > 0 || item.grossAmount > 0));
     if (validItems.length > 0) {
       normalized.items = validItems;
     }
