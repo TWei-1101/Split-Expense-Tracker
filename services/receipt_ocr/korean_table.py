@@ -106,3 +106,61 @@ def verified_table(document):
     if any(count not in quantities for count in counts):
         return None
     return {"items": items, "originalAmount": total, "discount": discount}
+
+
+def verified_emart_table(document):
+    """Recover emart24's product-name row followed by a barcode and prices."""
+    from receipt_discounts import read_discount
+
+    lines = [line["text"].strip() for line in document.get("lines", [])]
+    branch = next((line for line in lines if line.startswith("이마트24 ")), None)
+    if not branch:
+        return None
+    header = next((i for i, line in enumerate(lines)
+                   if all(word in line for word in ("상품", "단가", "수량", "금액"))), None)
+    if header is None:
+        return None
+
+    items = []
+    pending_name = None
+    for line in lines[header + 1:]:
+        if re.match(r"관세물품가액|부가세|합\s*계|합할|결제금액", line):
+            break
+        if discount := read_discount(line):
+            if not items or pending_name:
+                return None
+            item = items[-1]
+            item.setdefault("grossAmount", item["amount"])
+            item.setdefault("discounts", []).append(discount)
+            item["amount"] -= discount["amount"]
+            if item["amount"] < 0:
+                return None
+            continue
+        compact = re.sub(r"(?<=[,.])\s+(?=\d{3}(?!\d))", "", line)
+        prices = re.fullmatch(r"(\d{8,14})\s+(\S+)\s+(?:(\d+)\s+)?(\S+)", compact)
+        if prices:
+            unit, gross = _price(prices[2]), _price(prices[4])
+            if not pending_name or not unit or not gross or gross % unit:
+                return None
+            quantity = gross // unit
+            if prices[3] and int(prices[3]) != quantity:
+                return None
+            items.append(dict(name=pending_name, originalName=pending_name, amount=gross, quantity=quantity))
+            pending_name = None
+        elif not pending_name and re.search("[가-힣]", line):
+            pending_name = line
+        else:
+            return None
+
+    if pending_name or not items or not any("discounts" in item for item in items):
+        return None
+    payments = [m[1] for line in lines if (m := re.fullmatch(r"결제\s*금액\s*[:：]?\s*(.+)", line))]
+    if len(payments) != 1:
+        return None
+    total = _price(payments[0])
+    if not total or sum(item["amount"] for item in items) != total:
+        return None
+    # emart24 prints a branch-name suffix that can be clipped at the right edge.
+    if not branch.endswith("점"):
+        branch += "점"
+    return {"items": items, "originalAmount": total, "discount": 0, "description": branch}

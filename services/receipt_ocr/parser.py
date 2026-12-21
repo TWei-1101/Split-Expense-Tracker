@@ -15,6 +15,7 @@ import os
 from request_timing import stage
 from receipt_quality import receipt_warnings
 from korean_table import normalize_won
+from receipt_discounts import attach_printed_discounts, item_discount_fields, money, number, printed_receipt_discount, receipt_discount
 
 HANGUL = re.compile(r"[가-힣ㄱ-ㅎㅏ-ㅣᄀ-ᇿ]")
 WON_AMOUNT = re.compile(r"(?:[₩￦]|KRW)\s*[\d,，]+|[\d,，]+\s*(?:원|KRW)", re.I)
@@ -614,7 +615,10 @@ def extract_structured_receipt(ocr_text: str) -> dict:
         "occurredAt 為印刷日期時間 ISO 格式，無法確認填 null。\n"
         "originalAmount 只取實際應付總額，不取小計、付款現金或找零，無法確認填 null。\n"
         "items 每項提供 name 和 originalName（均保留原文）、amount（整行小計，不是單價）、quantity。"
-        "數量不確定填 1，不可將行小計再次乘以數量。折扣、稅額、服務費、付款及找零不是商品，勿加入 items。\n"
+        "數量不確定時先用折前小計除以單價核對；例如 4, 900 是一個金額，不是數量。不可將行小計再次乘以數量。\n"
+        "緊接商品的負數促銷（행사、할인、増量、値引、折扣）放上一品項的 discounts，每筆含繁中 label 和正數 amount。"
+        "有折扣的品項另填 grossAmount，amount 填折後金額。沒有品項標記且緊接收據總額的單獨折扣視為整單折扣，填最外層 discount（正數），勿重複扣除。"
+        "折扣、稅額、服務費、付款及找零均不可列為獨立商品。\n"
         "不要為了湊總額調整品項價格。輸出格式："
         '{"description":null,"category":"other","currency":null,"occurredAt":null,'
         '"originalAmount":null,"items":[{"name":"原文","originalName":"原文","amount":0,"quantity":1}]}\n'
@@ -767,16 +771,18 @@ def extract_structured_receipt(ocr_text: str) -> dict:
 
             orig = re.sub(r"^(?:内10|内8|外10|外8|※10|※8|※|＊|\*|軽)\s*", "", orig).strip()
             name = re.sub(r"^(?:內10|内10|內8|内8|外10|外8|※10|※8|※|＊|\*|輕|軽)\s*", "", name).strip()
-            try:
-                amt = float(item.get("amount", 0))
-            except (ValueError, TypeError):
-                amt = 0
+            amt = money(item.get("amount"))
+            if amt is None or amt < 0:
+                continue
+            discount_fields = item_discount_fields(item, amt)
+            if not amt and not discount_fields:
+                continue
             try:
                 qty = int(item.get("quantity", 1))
             except (ValueError, TypeError):
                 qty = 1
-            if (name or orig) and math.isfinite(amt) and amt > 0:
-                clean_amt = int(amt) if amt.is_integer() else amt
+            if name or orig:
+                clean_amt = number(amt)
                 final_name = name or orig
                 if (final_name == orig or not re.search(r"[\u4e00-\u9fff]", final_name)
                         or re.search(r"[\u3040-\u309f\u30a0-\u30ff]", final_name)
@@ -823,8 +829,10 @@ def extract_structured_receipt(ocr_text: str) -> dict:
                     "originalName": orig,
                     "amount": clean_amt,
                     "quantity": max(1, qty),
+                    **discount_fields,
                 })
 
+        attach_printed_discounts(ocr_text, result)
         _translate_names(result, minimax_key)
         return result
 
@@ -1038,7 +1046,8 @@ def parse_receipt_text(text: str, extract_items: bool = False, *, verified=None)
     ai_currency = str(structured.get("currency", "")).strip().upper()
     currency = base_curr or (ai_currency if ai_currency in SUPPORTED_CURRENCIES else "TWD")
 
-    discount = verified["discount"] if verified else 0
+    summary = printed_receipt_discount(text) if not verified else None
+    discount = receipt_discount(structured, items, total) or receipt_discount({"discount": summary}, items, total)
     warnings = receipt_warnings({"originalAmount": total, "items": items, "discount": discount},
                                 structured.get("originalAmount"))
     if not reliable_total and total is not None:
