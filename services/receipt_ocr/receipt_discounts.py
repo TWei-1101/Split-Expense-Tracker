@@ -3,7 +3,7 @@ from decimal import Decimal, InvalidOperation
 import math
 import re
 
-DISCOUNT_LABEL = re.compile(r"행사|할인|増量|値引|割引|折扣|優惠|買一送一|discount", re.I)
+DISCOUNT_LABEL = re.compile(r"행사|할인|쿠폰|増量|値引|割引|折扣|優惠|買一送一|discount", re.I)
 NEGATIVE_PRICE = re.compile(r"[-−－]\s*[₩￦￥¥]?\s*(\d{1,3}(?:[,，]\s*\d{3})+|\d+(?:\.\d{1,2})?)\s*(?:원|円)?$")
 FINAL_TOTAL = re.compile(r"^(?:합\s*계|총액|결제금액|合計|總計|總額|实付|實付|TOTAL)\b", re.I)
 SUMMARY_LABEL = re.compile(r"^(?:전체\s*할인|총\s*할인|즉시환급|整單折扣|總折扣|TOTAL\s+DISCOUNT)", re.I)
@@ -26,6 +26,10 @@ def number(amount):
 
 
 def discount_label(label):
+    if re.search(r"쿠폰|折價券|優惠券|coupon", label, re.I):
+        return "折價券"
+    if re.search(r"매가행사|量販促銷折扣|超級特賣", label):
+        return "特價優惠"
     if BUY_ONE_GET_ONE.search(label) or "買一送一" in label:
         return "買一送一 (1+1)"
     if re.search("[\u4e00-\u9fff]", label) and not re.search(r"[가-힣ぁ-ヿ]|増量|値引|割引", label):
@@ -88,8 +92,13 @@ def attach_printed_discounts(text, items):
             if not name or name not in product_text or item_index in matched:
                 continue
             matched.add(item_index)
-            if "discounts" not in item and money(item["amount"]) in (gross, net):
+            current = money(item["amount"])
+            known = item.get("discounts", [])
+            if not known and current in (gross, net):
                 item.update(amount=number(net), grossAmount=number(gross), discounts=entries)
+            elif current == gross and all(entry not in known for entry in entries):
+                # The printed subtotal already includes the known discount.
+                item.update(amount=number(net), discounts=known + entries)
             break
 
 

@@ -14,7 +14,8 @@ import urllib.request
 import os
 from request_timing import stage
 from receipt_quality import receipt_warnings
-from korean_table import normalize_won
+from korean_table import normalize_won, oliveyoung_store
+from korean_refund import immediate_refund
 from receipt_discounts import attach_printed_discounts, item_discount_fields, money, number, printed_receipt_discount, receipt_discount
 
 HANGUL = re.compile(r"[가-힣ㄱ-ㅎㅏ-ㅣᄀ-ᇿ]")
@@ -616,7 +617,7 @@ def extract_structured_receipt(ocr_text: str) -> dict:
         "originalAmount 只取實際應付總額，不取小計、付款現金或找零，無法確認填 null。\n"
         "items 每項提供 name 和 originalName（均保留原文）、amount（整行小計，不是單價）、quantity。"
         "數量不確定時先用折前小計除以單價核對；例如 4, 900 是一個金額，不是數量。不可將行小計再次乘以數量。\n"
-        "緊接商品的負數促銷（행사、할인、増量、値引、折扣）放上一品項的 discounts，每筆含繁中 label 和正數 amount。"
+        "緊接商品的負數促銷（행사、할인、쿠폰、増量、値引、折扣）放上一品項的 discounts，每筆含繁中 label 和正數 amount。매가행사 用特價優惠，할인쿠폰 用折價券，促銷文字不可混入品名。"
         "有折扣的品項另填 grossAmount，amount 填折後金額。沒有品項標記且緊接收據總額的單獨折扣視為整單折扣，填最外層 discount（正數），勿重複扣除。"
         "折扣、稅額、服務費、付款及找零均不可列為獨立商品。\n"
         "不要為了湊總額調整品項價格。輸出格式："
@@ -769,6 +770,8 @@ def extract_structured_receipt(ocr_text: str) -> dict:
             name = str(item.get("name", "")).strip()
             orig = str(item.get("originalName", "")).strip()
 
+            orig = re.sub(r"\s*(?:매가행사|超級特賣)\s*$", "", orig).strip()
+            name = re.sub(r"\s*(?:매가행사|超級特賣)\s*$", "", name).strip()
             orig = re.sub(r"^(?:内10|内8|外10|外8|※10|※8|※|＊|\*|軽)\s*", "", orig).strip()
             name = re.sub(r"^(?:內10|内10|內8|内8|外10|外8|※10|※8|※|＊|\*|輕|軽)\s*", "", name).strip()
             amt = money(item.get("amount"))
@@ -879,7 +882,10 @@ def extract_and_translate_items(ocr_text: str) -> list[dict]:
 def parse_receipt_text(text: str, extract_items: bool = False, *, verified=None) -> dict:
     """Return form-ready receipt data, using null for fields not found."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if verified:
+    refund = immediate_refund(text)
+    if refund:
+        base_total, reliable_total = refund["originalAmount"], True
+    elif verified:
         base_total, reliable_total = verified["originalAmount"], True
     else:
         base_total, reliable_total = _total_with_source(lines)
@@ -919,7 +925,8 @@ def parse_receipt_text(text: str, extract_items: bool = False, *, verified=None)
             occurred_at = f"{year:04d}-{month:02d}-{day:02d}"
             break
 
-    base_desc = _description(lines)
+    oliveyoung = oliveyoung_store(lines)
+    base_desc = oliveyoung or _description(lines)
     base_cat = _category(lines)
     base_curr = _currency(text)
     total = base_total
@@ -958,7 +965,11 @@ def parse_receipt_text(text: str, extract_items: bool = False, *, verified=None)
                 and len(llm_desc) >= 2):
             valid_llm_desc = llm_desc
 
-    if valid_llm_desc:
+    if verified and verified.get("description"):
+        description = verified["description"]
+    elif oliveyoung:
+        description = oliveyoung
+    elif valid_llm_desc:
         desc_clean = valid_llm_desc
         if any(k in desc_clean.lower() for k in ("don quijote", "donki", "ドンキ", "ドン・キホーテ", "ドンキホーテ")):
             desc_clean = re.sub(r"(?i)don\s*quijote|donki|ドン・キホーテ|ドンキホーテ|ドンキ", "唐吉訶德", desc_clean)
@@ -1047,9 +1058,14 @@ def parse_receipt_text(text: str, extract_items: bool = False, *, verified=None)
     currency = base_curr or (ai_currency if ai_currency in SUPPORTED_CURRENCIES else "TWD")
 
     summary = printed_receipt_discount(text) if not verified else None
-    discount = receipt_discount(structured, items, total) or receipt_discount({"discount": summary}, items, total)
-    warnings = receipt_warnings({"originalAmount": total, "items": items, "discount": discount},
-                                structured.get("originalAmount"))
+    model_total = structured.get("originalAmount")
+    if refund:
+        discount = refund["discount"]
+        if money(model_total) == refund["bill"]:
+            model_total = None
+    else:
+        discount = receipt_discount(structured, items, total) or receipt_discount({"discount": summary}, items, total)
+    warnings = receipt_warnings({"originalAmount": total, "items": items, "discount": discount}, model_total)
     if not reliable_total and total is not None:
         warnings.append("未讀到可確認的收據總額，目前金額來自 AI、備用金額或品項加總，請核對原圖。")
     if any(HANGUL.search(it.get("name", "")) or re.search(r"[\u3040-\u309f\u30a0-\u30ff]", it.get("name", "")) for it in items):

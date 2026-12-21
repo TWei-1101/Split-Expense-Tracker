@@ -13,7 +13,9 @@ from tempfile import NamedTemporaryFile
 from parser import HANGUL, _get_minimax_key, parse_receipt_text
 from request_timing import request_timing, stage
 from receipt_quality import build_document
-from korean_table import verified_emart_table, verified_table
+from korean_table import verified_emart_table, verified_oliveyoung_table, verified_table
+from korean_refund import immediate_refund
+from receipt_privacy import sanitize_receipt
 from admission import Admission
 
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
@@ -177,9 +179,15 @@ def _extract_rapidocr(image_path: str) -> dict:
 
 
 def parse_document(document):
+    document = sanitize_receipt(document)
     ocr_text = document["text"] if isinstance(document, dict) else document
-    table = (verified_table(document) or verified_emart_table(document)) if isinstance(document, dict) else None
-    fields = parse_receipt_text(ocr_text, extract_items=True, verified=table)
+    table = None
+    if isinstance(document, dict):
+        table = (verified_oliveyoung_table(document, immediate_refund(ocr_text))
+                 or verified_table(document) or verified_emart_table(document))
+    fields = parse_receipt_text(ocr_text, extract_items=bool(ocr_text.strip()), verified=table)
+    if not ocr_text.strip():
+        fields["warnings"] = ["未能辨識可用的收據內容，請核對原圖或手動輸入。"]
     if isinstance(document, dict):
         fields["ocr"] = document
         if document.get("engine") == "rapidocr" and (

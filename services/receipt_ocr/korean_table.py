@@ -164,3 +164,68 @@ def verified_emart_table(document):
     if not branch.endswith("점"):
         branch += "점"
     return {"items": items, "originalAmount": total, "discount": 0, "description": branch}
+
+
+def oliveyoung_store(lines):
+    for line in lines:
+        named_store = re.fullmatch(r"(?:CJ)?올리브영\s*\(주\)\s*(올리브영\s+.+)", line)
+        if named_store:
+            return re.sub(r"\s+IG$", "", named_store[1]).strip()
+    return None
+
+
+def verified_oliveyoung_table(document, refund):
+    """Read numbered Olive Young lines and link the printed coupons to items."""
+    from receipt_discounts import read_discount
+
+    if not refund:
+        return None
+    lines = [line["text"].strip() for line in document.get("lines", [])]
+    store = oliveyoung_store(lines)
+    if not store:
+        return None
+    header = next((i for i, line in enumerate(lines)
+                   if all(word in line for word in ("상품명", "단가", "수량"))), None)
+    if header is None:
+        return None
+
+    items = []
+    pending = None
+    for line in lines[header + 1:]:
+        if match := re.fullmatch(r"(\d{1,2})\)\s*[@ⓞ]?\s*(.+)", line):
+            if pending or int(match[1]) != len(items) + 1:
+                return None
+            pending = match[2]
+            continue
+        if pending:
+            compact = re.sub(r"(?<=[,.])\s+(?=\d{3}(?!\d))", "", line)
+            prices = re.fullmatch(r"(?:\d{8,14}\s+)?(\S+)\s+(\d+)\s+(\S+)", compact)
+            if not prices:
+                return None
+            unit, qty, subtotal = _price(prices[1]), int(prices[2]), _price(prices[3])
+            if not unit or not qty or subtotal is None:
+                return None
+            gross = unit * qty
+            on_sale = "매가행사" in pending
+            if subtotal > gross or (subtotal < gross and not on_sale):
+                return None
+            name = pending.replace("매가행사", "").strip()
+            item = {"name": name, "originalName": name, "amount": subtotal, "quantity": qty}
+            if gross != subtotal:
+                item.update(grossAmount=gross, discounts=[{"label": "特價優惠", "amount": gross - subtotal}])
+            items.append(item)
+            pending = None
+            continue
+        if "쿠폰" in line and (coupon := read_discount(line)):
+            if not items or items[-1]["amount"] < coupon["amount"]:
+                return None
+            item = items[-1]
+            item.setdefault("grossAmount", item["amount"])
+            item.setdefault("discounts", []).append(coupon)
+            item["amount"] -= coupon["amount"]
+            continue
+        if items:
+            break
+    if pending or not items or sum(item["amount"] for item in items) != refund["bill"]:
+        return None
+    return {**refund, "items": items, "description": store}
