@@ -32,6 +32,7 @@ def receipt_warnings(fields, model_total=None):
         warnings.append('未能確認收據總額，請手動輸入。')
     elif items:
         amount = sum((Decimal(str(it['amount'])) for it in items), Decimal(0))
+        amount -= Decimal(str(fields.get("discount", 0)))
         if abs(amount - Decimal(str(total))) > Decimal('0.01'):
             warnings.append(f'品項合計 {amount} 與收據總額 {total} 不同；請核對折扣、稅額、服務費或漏辨識品項，系統未自動改寫金額。')
     if total is not None and model_total is not None:

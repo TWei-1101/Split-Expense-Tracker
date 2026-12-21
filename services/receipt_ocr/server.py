@@ -13,6 +13,7 @@ from tempfile import NamedTemporaryFile
 from parser import HANGUL, _get_minimax_key, parse_receipt_text
 from request_timing import request_timing, stage
 from receipt_quality import build_document
+from korean_table import verified_table
 from admission import Admission
 
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
@@ -177,7 +178,8 @@ def _extract_rapidocr(image_path: str) -> dict:
 
 def parse_document(document):
     ocr_text = document["text"] if isinstance(document, dict) else document
-    fields = parse_receipt_text(ocr_text, extract_items=True)
+    table = verified_table(document) if isinstance(document, dict) else None
+    fields = parse_receipt_text(ocr_text, extract_items=True, verified=table)
     if isinstance(document, dict):
         fields["ocr"] = document
         if document.get("engine") == "rapidocr" and (
