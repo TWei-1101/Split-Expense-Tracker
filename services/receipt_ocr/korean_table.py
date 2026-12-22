@@ -1,9 +1,11 @@
 """Recover Korean numbered tables when both printed accounting checks agree."""
 import re
 
+from receipt_amount import GROUPED_AMOUNT
+
 # Vision sometimes reads the trailing won glyph as 2. Only apply this repair
 # to grouped integer prices in a Korean money column, never bare digit strings.
-_GROUPED = r"\d{1,3}(?:[.,]\s*\d{3})+"
+_GROUPED = GROUPED_AMOUNT
 _PRICE = re.compile(rf"[-−]?\s*[₩￦]?\s*({_GROUPED}|\d+)\s*(?:원|2)?")
 _LABEL = re.compile(r"(즉시환급|할인|거래금액|부가가치세|부가세|합계)[:：]?")
 _NUMBERED = re.compile(r"^(\d{2})\s+(.+)")

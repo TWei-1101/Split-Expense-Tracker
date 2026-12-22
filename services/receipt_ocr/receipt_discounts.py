@@ -3,6 +3,8 @@ from decimal import Decimal, InvalidOperation
 import math
 import re
 
+from receipt_amount import normalize_grouping
+
 from korean_table import mask_card_id_rows
 
 DISCOUNT_LABEL = re.compile(r"행사|할인|쿠폰|増量|値引|割引|折扣|優惠|買一送一|discount", re.I)
@@ -16,7 +18,8 @@ BUY_ONE_GET_ONE = re.compile(r"(?<!\d)1\s*\+\s*1(?!\d)")
 
 def money(value):
     try:
-        amount = Decimal(re.sub(r"[,，\s]", "", str(value)))
+        text = normalize_grouping(value) if isinstance(value, str) else str(value)
+        amount = Decimal(re.sub(r"[,，\s]", "", text))
         if amount.is_finite() and math.isfinite(float(amount)):
             return amount
     except (InvalidOperation, ValueError):

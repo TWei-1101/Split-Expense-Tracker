@@ -46,7 +46,8 @@ class KoreanApprovalNumberTests(unittest.TestCase):
             "받을금액 15,300\n받은금액 15,300\n신용카드 15,300\n결제금액 13,874",
         ):
             with self.subTest(text=text), patch("parser.extract_structured_receipt",
-                    return_value={"items": [{"name": "漢堡", "amount": 15300}], "originalAmount": 15300}):
+                    return_value={"items": [{"name": "漢堡", "amount": 8300}, {"name": "薯條", "amount": 7000}],
+                                  "originalAmount": 15300}):
                 fields = parse_receipt_text(text, extract_items=True)
                 self.assertEqual(fields["originalAmount"], 15300)
                 self.assertIn(TOTAL_CONFLICT_WARNING, fields["warnings"])

@@ -15,8 +15,8 @@ class KoreanFeeTests(unittest.TestCase):
                 with self.subTest(label=label, price=price):
                     fee = f"{label}\n{price}"
                     self.assertIsNone(parse_receipt_text(fee)["originalAmount"])
-                    self.assertEqual(parse_receipt_text(f"합계\n{fee}\n900원")["originalAmount"], 900)
-                    self.assertEqual(parse_receipt_text(f"{fee}\n합계 900원")["originalAmount"], 900)
+                    self.assertEqual(parse_receipt_text(f"합계\n{fee}\n1,900원")["originalAmount"], 1900)
+                    self.assertEqual(parse_receipt_text(f"{fee}\n합계 1,900원")["originalAmount"], 1900)
 
     def test_total_precedence(self):
         items = [{"name": "湯麵", "amount": 6000}, {"name": "海苔捲", "amount": 3000}]
