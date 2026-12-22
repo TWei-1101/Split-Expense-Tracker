@@ -31,4 +31,8 @@ export default defineConfig([
       'react-hooks/preserve-manual-memoization': 'warn',
     },
   },
+  {
+    files: ['services/expense_api/**/*.js'],
+    languageOptions: { globals: globals.node },
+  },
 ])

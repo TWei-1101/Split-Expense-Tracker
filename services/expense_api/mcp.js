@@ -51,7 +51,7 @@ export function createMcpServer(api, actor) {
     book, limit: z.number().int().min(1).max(50).optional(),
   }, api.listExpenses, { readOnlyHint: true });
   tool('undo_expense', '將此 agent 透過 API 建立的支出移到帳本回收桶。', {
-    id: z.string().regex(/^[a-f0-9]{64}$/),
+    id: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),
   }, api.undo, { destructiveHint: true, idempotentHint: true });
   return server;
 }

@@ -1,20 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { expenseMemberDisplayName } from '../src/lib/expense-members.js';
 
 const appSource = readFileSync(new URL('../src/App.real.jsx', import.meta.url), 'utf8');
 const libSource = readFileSync(new URL('../src/lib/settlement.js', import.meta.url), 'utf8');
 
 test('#5 成員刪/改名：getDisplayName 對未知 uid 有 fallback（不回傳 undefined/throw）', () => {
-  const match = appSource.match(/const getDisplayName = useCallback\(\(memberId\) => \{[\s\S]+?\}\s*,\s*\[[^\]]+\]\s*\);/);
-  assert.ok(match, '找不到 getDisplayName 定義');
-  const fnBody = match[0];
-  // 確認最後一個 return 是 memberId 本身（fallback 機制）
-  assert.match(fnBody, /return\s+memberId\s*;/, 'getDisplayName 應有 `return memberId` fallback');
+  assert.equal(expenseMemberDisplayName('unknown', { profiles: {}, userId: 'owner', collectionId: 'book' }), 'unknown');
 });
 
 test('#5 成員刪/改名：匿名 user 顯示「訪客」標籤', () => {
-  assert.match(appSource, /訪客|isAnonymous/);
+  assert.equal(expenseMemberDisplayName('guest', {
+    profiles: {}, userId: 'guest', account: { isAnonymous: true }, collectionId: 'book',
+  }), '訪客 (Guest)');
 });
 
 test('#6 表單 validation：拒絕空描述、零/負金額', () => {

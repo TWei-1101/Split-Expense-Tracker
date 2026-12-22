@@ -804,7 +804,7 @@ async function removeReceiptImage(path) {
          * 支出 Modal (核心邏輯獨立)
          */
         function AgentExpenseBadge({ expense }) {
-          if (expense?.source !== 'api' || !expense.createdBy?.startsWith?.('agent:')) return null;
+          if (expense?.source !== 'api' || typeof expense.createdBy !== 'string' || !expense.createdBy.startsWith('agent:')) return null;
           return (
             <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">
               由 agent 建立 · {expense.createdBy.slice('agent:'.length)}

@@ -4,6 +4,7 @@ import { buildExpenseRecord, defaultShares, applyShareOverrides, validateExpense
 import { buildExpenseMemberList, expenseMemberDisplayName } from '../../src/lib/expense-members.js';
 import { findDuplicateExpenses, expenseTimestampToDate } from '../../src/lib/duplicate-expenses.js';
 import { inferExpenseCategory } from '../../src/lib/expense-categories.js';
+import { DEFAULT_SELF_PAYER_KEY } from '../../src/lib/settlement.js';
 import { isSettlement } from '../../src/lib/expense-math.js';
 import { createRecycleBinRecord } from '../../src/lib/expense-recycle-bin.js';
 import { normalizeFrankfurterRates } from '../../src/lib/currency.js';
@@ -50,10 +51,15 @@ export function parseQuickAdd(text) {
   return { payer, description: words.join(' '), amount, shareOverrides };
 }
 
-export function createRateProvider({ fetchRates = fetch, now = Date.now } = {}) {
+export function createRateProvider({
+  fetchRates = fetch, now = Date.now, cachedRates = {}, saveRates = () => {},
+} = {}) {
   const currencies = Object.keys(HARDCODED_DEFAULT_RATES);
   const url = `https://api.frankfurter.dev/v2/rates?base=TWD&quotes=${currencies.filter(code => code !== 'TWD').join(',')}`;
-  let lastRates = HARDCODED_DEFAULT_RATES;
+  let lastRates = Object.fromEntries(currencies.map(code => {
+    const cached = cachedRates?.[code];
+    return [code, code !== 'TWD' && Number.isFinite(cached) && cached > 0 ? cached : HARDCODED_DEFAULT_RATES[code]];
+  }));
   let refreshAt = 0;
   let pending;
   return async () => {
@@ -65,6 +71,7 @@ export function createRateProvider({ fetchRates = fetch, now = Date.now } = {}) 
         if (!response.ok) throw new Error('rate_lookup_failed');
         lastRates = normalizeFrankfurterRates(await response.json(), currencies, HARDCODED_DEFAULT_RATES);
         refreshAt = now() + 60 * 60_000;
+        saveRates(lastRates);
       } catch {
         refreshAt = now() + 60_000;
       }
@@ -173,6 +180,7 @@ export function createExpenseService(store, { getRates = createRateProvider(), n
       const resolvedCurrency = currency ?? latest?.currency ?? 'TWD';
       const context = await memberContext(tx, selected, actor.uid, expenses);
       const payerName = resolveMember(payer, context);
+      if (payerName === DEFAULT_SELF_PAYER_KEY) throw invalid('付款人必須是實際帳本成員。');
       const overrides = new Map();
       for (const { member, shares } of shareOverrides) {
         const memberId = resolveMember(member, context);
@@ -203,7 +211,7 @@ export function createExpenseService(store, { getRates = createRateProvider(), n
         payerIdentityOptions: context,
       });
       if (duplicateCandidates.length && !force) {
-        throw new ExpenseError('POSSIBLE_DUPLICATE', '發現疑似重複支出。確認後可用原 idempotencyKey 與 force=true 再送。', {
+        throw new ExpenseError('POSSIBLE_DUPLICATE', '發現疑似重複支出。確認後請指定回傳的帳本 ID，沿用 idempotencyKey 並設定 force=true 再送。', {
           book: bookSummary(selected), matches: duplicateCandidates.slice(0, 10).map(expenseSummary),
         });
       }
