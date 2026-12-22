@@ -69,9 +69,11 @@ function toPositiveAmount(value) {
   // embedded in arbitrary text.
   const normalized = value
     .trim()
-    .replace(/[\s,，]/g, '')
+    .replace(/\s/g, '')
     .replace(/^(?:NT\$|TWD|USD|JPY|CNY|HKD|THB|EUR|CAD|VND|IDR|KRW|AUD|NOK|[¥￥$€£₩￦])/i, '')
-    .replace(/(?:yen|円|원)$/i, '');
+    .replace(/(?:yen|円|원)$/i, '')
+    .replace(/^(\d{1,3}(?:[.,，．]\d{3})+)(\.\d{1,2})?$/,
+      (_match, groups, fraction = '') => groups.replace(/[.,，．]/g, '') + fraction);
   if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) return undefined;
   const amount = Number(normalized);
   return Number.isFinite(amount) && amount > 0 ? amount : undefined;

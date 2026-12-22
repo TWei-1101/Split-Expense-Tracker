@@ -214,3 +214,17 @@ test('保留全額折抵品項並清除無法核對的折扣欄位', () => {
     { name: '不可核對', originalName: '', amount: 200, quantity: 1 },
   ]);
 });
+
+test('辨識金額保留小數並接受 OCR 千分位和空格', () => {
+  for (const amount of ['6. 200', '6, 200', '6.200', '6,200', '6． 200', '6， 200', '6.\u00a0200']) {
+    for (const [currency, formatted] of [['KRW', '₩' + amount], ['JPY', '￥' + amount], ['USD', 'USD ' + amount]]) {
+      assert.deepEqual(normalizeReceiptOcrResult({ currency, originalAmount: formatted }), {
+        currency, originalAmount: 6200,
+      });
+    }
+  }
+  for (const [originalAmount, expected] of [['6.20', 6.2], ['USD 1. 234.50', 1234.5], ['1,234.50', 1234.5]]) {
+    assert.equal(normalizeReceiptOcrResult({ originalAmount }).originalAmount, expected);
+  }
+  assert.equal(normalizeReceiptOcrResult({ originalAmount: '6, 20' }).originalAmount, undefined);
+});
