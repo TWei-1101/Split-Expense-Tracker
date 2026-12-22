@@ -80,7 +80,7 @@ import {
 } from './lib/expense-recycle-bin.js';
 import { shouldTriggerSwipeDelete } from './lib/swipe-delete.js';
 import { normalizeReceiptDiscounts, normalizeReceiptOcrResult, mergeReceiptOcrIntoExpense, receiptDiscountBreakdown, receiptOcrReviewMessage } from './lib/receipt-ocr.js';
-import { buildExpenseMemberList } from './lib/expense-members.js';
+import { buildExpenseMemberList, expenseMemberDisplayName } from './lib/expense-members.js';
 import { commitSettlementOnce } from './lib/settlement-write.js';
 import { readLastGroupBook, rememberGroupBook, restoreLastGroupBook, manualBookUrl } from './lib/last-group-book.js';
 import { leaveGroupBook } from './lib/leave-group-book.js';
@@ -803,6 +803,15 @@ async function removeReceiptImage(path) {
 		/**
          * 支出 Modal (核心邏輯獨立)
          */
+        function AgentExpenseBadge({ expense }) {
+          if (expense?.source !== 'api' || !expense.createdBy?.startsWith?.('agent:')) return null;
+          return (
+            <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">
+              由 agent 建立 · {expense.createdBy.slice('agent:'.length)}
+            </span>
+          );
+        }
+
         const ExpenseModal = memo(({ db, auth, currentUserId, members, expenses, luggage, getInitialShares, state, onClose, getDisplayName, isReadOnly, canManageMembers, onManageMembers, onManageLuggage, collectionId, liveExchangeRates, defaultCurrency, currentUserLabel, isOnline, onExpenseSaved, onExpenseSaveFailed, isReceiptScanning, setIsReceiptScanning, setReceiptScanStatus, receiptCancelRef }) => {
             const [newExpense, setNewExpense] = useState({
                 description: '',
@@ -1506,6 +1515,7 @@ async function removeReceiptImage(path) {
 
                   {/* 中間內容：可滾動 (flex-1 overflow-y-auto) */}
                   <div className="p-6 space-y-5 flex-1 overflow-y-auto">
+                    {isEditing && <AgentExpenseBadge expense={expenseToEdit} />}
                     {modalError && <p className="text-red-600 bg-red-100 p-3 rounded-lg text-sm">{modalError}</p>}
                     {uploadStatus && <p className="text-primaryColor-700 bg-primaryColor-50 p-3 rounded-lg text-sm">{uploadStatus}</p>}
                     
@@ -3624,30 +3634,12 @@ async function removeReceiptImage(path) {
           );
 
 		  // --- UI 輔助 ---
-          const getDisplayName = useCallback((memberId) => {
-            if (userProfiles[memberId]) {
-                return userProfiles[memberId];
-            }
-            
-            if (memberId === userId) {
-                const currentUser = auth?.currentUser;
-                const displayName = currentUser?.displayName || currentUser?.email;
-                
-                // NEW: 針對匿名用戶顯示訪客名稱
-                if (currentUser?.isAnonymous) {
-                    return '訪客 (Guest)';
-                }
-                
-                return displayName || '我 (You)';
-            }
-            
-            if (memberId === currentCollectionId && memberId) {
-                const shortId = memberId.substring(0, 5) + '...' + memberId.substring(memberId.length - 5);
-                return shortId;
-            }
-            
-            return memberId;
-          }, [userId, auth, currentCollectionId, userProfiles]);
+          const getDisplayName = useCallback(
+            memberId => expenseMemberDisplayName(memberId, {
+              profiles: userProfiles, userId, account: auth?.currentUser, collectionId: currentCollectionId,
+            }),
+            [userId, auth, currentCollectionId, userProfiles],
+          );
 
           const getPayerLabel = useCallback((payerName) => {
             return payerName === SELF_PAYER_KEY ? '各自付款' : getDisplayName(payerName);
@@ -5433,6 +5425,7 @@ async function removeReceiptImage(path) {
                           <div className="flex gap-3 justify-between items-start">
                             <div className="min-w-0 flex-grow">
                               <p className="font-semibold text-lg text-gray-800">{exp.description}</p>
+                              <AgentExpenseBadge expense={exp} />
                               {matchingItems.length > 0 && (
                                 <div className="mt-1 mb-1.5 flex flex-wrap gap-1.5" aria-label="符合搜尋的商品明細">
                                   {matchingItems.map((item, mIdx) => (
@@ -5588,6 +5581,7 @@ async function removeReceiptImage(path) {
                           <h3 className="text-lg font-bold text-gray-800 flex items-center gap-1.5 truncate">
                             <span>🧾</span> {viewingItemsExpense.description} 明細
                           </h3>
+                          <AgentExpenseBadge expense={viewingItemsExpense} />
                           <p className="text-xs text-gray-500 mt-1">
                             {!viewingItemsDiscountBreakdown && (
                               <>總金額：<span className="font-bold text-primaryColor-600 text-sm">{viewingItemsExpense.currency} {Number(viewingItemsExpense.originalAmount).toLocaleString('zh-TW')}</span></>

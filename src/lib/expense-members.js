@@ -38,3 +38,15 @@ export function buildExpenseMemberList({
 
   return members;
 }
+
+export function expenseMemberDisplayName(memberId, { profiles, userId, account, collectionId }) {
+  if (Object.hasOwn(profiles, memberId) && profiles[memberId]) return profiles[memberId];
+  if (memberId === userId) {
+    if (account?.isAnonymous) return '訪客 (Guest)';
+    return account?.displayName || account?.email || '我 (You)';
+  }
+  if (memberId === collectionId && memberId) {
+    return memberId.substring(0, 5) + '...' + memberId.substring(memberId.length - 5);
+  }
+  return memberId;
+}

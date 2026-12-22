@@ -6,3 +6,9 @@
 /dist/
 __pycache__/
 *.pyc
+
+# Expense API local runtime files
+/services/expense_api/node_modules/
+/services/expense_api/*.local.json
+/services/expense_api/*.pem
+/services/expense_api/*.token

@@ -1,0 +1,249 @@
+import { createHash } from 'node:crypto';
+import { buildExpenseRecord, defaultShares, applyShareOverrides, validateExpenseRecord,
+  HARDCODED_DEFAULT_RATES } from '../../src/lib/expense-record.js';
+import { buildExpenseMemberList, expenseMemberDisplayName } from '../../src/lib/expense-members.js';
+import { findDuplicateExpenses, expenseTimestampToDate } from '../../src/lib/duplicate-expenses.js';
+import { inferExpenseCategory } from '../../src/lib/expense-categories.js';
+import { isSettlement } from '../../src/lib/expense-math.js';
+import { createRecycleBinRecord } from '../../src/lib/expense-recycle-bin.js';
+import { normalizeFrankfurterRates } from '../../src/lib/currency.js';
+
+export class ExpenseError extends Error {
+  constructor(code, message, details = {}) {
+    super(message);
+    this.code = code;
+    this.details = details;
+  }
+}
+
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const bookSummary = ({ id, name }) => ({ id, name });
+const byTime = expense => expenseTimestampToDate(expense?.timestamp)?.getTime() ?? -Infinity;
+const positiveAmount = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,6})?$/;
+const overrideToken = /^(.+?)([+-]?\d+(?:\.\d+)?)$/;
+export const MAX_AMOUNT = 1e12;
+export const MAX_SHARE = 1e6;
+
+function invalid(message) {
+  return new ExpenseError('INVALID_INPUT', message);
+}
+
+export function parseQuickAdd(text) {
+  const [payer, ...words] = text.trim().split(/\s+/);
+  const amountText = words.pop()?.normalize('NFKC') || '';
+  const amount = Number(amountText.replaceAll(',', ''));
+  if (!payer || !words.length || !positiveAmount.test(amountText) || amount <= 0 || amount > MAX_AMOUNT) {
+    throw invalid('格式為「付款人 [成員份數 …] 品項 金額」，金額須為正數。');
+  }
+  const shareOverrides = [];
+  while (words.length) {
+    const match = overrideToken.exec(words[0].normalize('NFKC'));
+    if (!match) break;
+    const shares = Number(match[2]);
+    if (shares < 0 || shares > MAX_SHARE || shareOverrides.length >= 50) {
+      throw invalid('分攤份數需介於 0 至 1,000,000，最多可覆寫 50 位成員。');
+    }
+    shareOverrides.push({ member: match[1], shares });
+    words.shift();
+  }
+  if (!words.length) throw invalid('請在臨時份數與金額之間輸入品項。');
+  return { payer, description: words.join(' '), amount, shareOverrides };
+}
+
+export function createRateProvider({ fetchRates = fetch, now = Date.now } = {}) {
+  const currencies = Object.keys(HARDCODED_DEFAULT_RATES);
+  const url = `https://api.frankfurter.dev/v2/rates?base=TWD&quotes=${currencies.filter(code => code !== 'TWD').join(',')}`;
+  let lastRates = HARDCODED_DEFAULT_RATES;
+  let refreshAt = 0;
+  let pending;
+  return async () => {
+    if (pending) return pending;
+    if (now() < refreshAt) return lastRates;
+    pending = (async () => {
+      try {
+        const response = await fetchRates(url, { signal: AbortSignal.timeout(4000) });
+        if (!response.ok) throw new Error('rate_lookup_failed');
+        lastRates = normalizeFrankfurterRates(await response.json(), currencies, HARDCODED_DEFAULT_RATES);
+        refreshAt = now() + 60 * 60_000;
+      } catch {
+        refreshAt = now() + 60_000;
+      }
+      return lastRates;
+    })();
+    try {
+      return await pending;
+    } finally {
+      pending = undefined;
+    }
+  };
+}
+
+function authorizedBook(book, actor) {
+  if (!book || !actor.bookIds.includes(book.id) || !book.members.includes(actor.uid)) {
+    throw new ExpenseError('BOOK_FORBIDDEN', '找不到指定帳本，或此 agent 沒有帳本權限。');
+  }
+  return book;
+}
+
+async function accessibleBooks(tx, actor) {
+  return (await tx.getBooks(actor.bookIds)).filter(book => book?.members.includes(actor.uid));
+}
+
+async function rankedBooks(tx, books) {
+  const ranked = await Promise.all(books.map(async book => ({ book, latest: await tx.latestExpense(book.id) })));
+  return ranked.sort((a, b) => byTime(b.latest) - byTime(a.latest) || a.book.id.localeCompare(b.book.id));
+}
+
+async function chooseBook(tx, actor, input) {
+  // Try the authorized ID first, then allow an exact, unique display name.
+  if (input && actor.bookIds.includes(input)) return authorizedBook(await tx.getBook(input), actor);
+  const books = await accessibleBooks(tx, actor);
+  if (input) {
+    const matches = books.filter(book => book.name === input);
+    if (matches.length > 1) {
+      throw new ExpenseError('AMBIGUOUS_BOOK', '有同名帳本，請指定帳本 ID。', { books: matches.map(bookSummary) });
+    }
+    return authorizedBook(matches[0], actor);
+  }
+  if (books.length <= 1) return authorizedBook(books[0], actor);
+  const [first, second] = await rankedBooks(tx, books);
+  if (byTime(first.latest) === byTime(second.latest)) {
+    throw new ExpenseError('AMBIGUOUS_BOOK', '無法判定唯一的最新帳本，請指定 book。', { books: books.map(bookSummary) });
+  }
+  return first.book;
+}
+
+async function memberContext(tx, book, uid, expenses) {
+  const settings = await tx.getSettings(book.id);
+  const members = buildExpenseMemberList({
+    collectionId: book.id, ownerId: book.owner, currentUserId: uid,
+    groupMembers: book.members, customMembers: settings.list, expenses,
+  });
+  const profiles = await tx.getProfiles(members);
+  const account = Object.hasOwn(profiles, uid) ? null : await tx.getAccount(uid);
+  const getDisplayName = memberId => expenseMemberDisplayName(memberId, {
+    profiles, userId: uid, account, collectionId: book.id,
+  });
+  return { members, settings, getDisplayName };
+}
+
+function resolveMember(name, context) {
+  const normalized = name.trim().normalize('NFKC');
+  const matches = context.members.filter(id => context.getDisplayName(id).trim().normalize('NFKC') === normalized);
+  if (matches.length !== 1) {
+    const message = matches.length ? '成員顯示名稱有歧義，請在 App 調整成員暱稱。' : '找不到此成員，請使用帳本中的顯示名稱。';
+    throw new ExpenseError('INVALID_MEMBER', message, { members: context.members.map(context.getDisplayName) });
+  }
+  return matches[0];
+}
+
+function expenseSummary(expense) {
+  return {
+    id: expense.id, description: expense.description || '', payerName: expense.payerName || '',
+    originalAmount: expense.originalAmount ?? expense.amount ?? null, currency: expense.currency || 'TWD',
+    timestamp: expenseTimestampToDate(expense.timestamp)?.toISOString() ?? null,
+    ...(expense.source === 'api' ? { source: 'api', createdBy: expense.createdBy || '' } : {}),
+  };
+}
+
+export function createExpenseService(store, { getRates = createRateProvider(), now = () => new Date() } = {}) {
+  async function add(actor, input) {
+    if (isSettlement(input)) throw invalid('記帳 API 無法建立結清紀錄。');
+    const { idempotencyKey, force = false, book, payer, description, amount, currency, category,
+      shareOverrides = [] } = input;
+    const id = hash([actor.uid, actor.name, idempotencyKey]);
+    const fingerprint = hash([book, payer, description, amount, currency, category,
+      shareOverrides.map(({ member, shares }) => [member, shares]).sort(([a], [b]) => a.localeCompare(b))]);
+    const rates = await getRates();
+    const timestamp = now();
+    return store.run(async tx => {
+      const saved = await tx.getOperation(id);
+      if (saved) {
+        const savedBook = authorizedBook(await tx.getBook(saved.bookId), actor);
+        if (saved.fingerprint !== fingerprint) {
+          throw new ExpenseError('IDEMPOTENCY_CONFLICT', '此 idempotencyKey 已用於不同的支出。', { book: bookSummary(savedBook) });
+        }
+        return { status: saved.undone ? 'already_undone' : 'already_recorded', id, book: bookSummary(savedBook) };
+      }
+
+      const selected = await chooseBook(tx, actor, book);
+      const expenses = await tx.getExpenses(selected.id);
+      const latest = expenses.filter(expense => !isSettlement(expense) && Number.isFinite(byTime(expense)))
+        .sort((a, b) => byTime(b) - byTime(a) || b.id.localeCompare(a.id))[0];
+      const resolvedCurrency = currency ?? latest?.currency ?? 'TWD';
+      const context = await memberContext(tx, selected, actor.uid, expenses);
+      const payerName = resolveMember(payer, context);
+      const overrides = new Map();
+      for (const { member, shares } of shareOverrides) {
+        const memberId = resolveMember(member, context);
+        if (overrides.has(memberId)) throw invalid('同一成員的份數只能覆寫一次。');
+        overrides.set(memberId, shares);
+      }
+      const configured = defaultShares(context.members, context.settings.defaultShares);
+      const shares = applyShareOverrides(configured, Object.fromEntries(overrides));
+      const normalizedShares = Object.fromEntries(Object.entries(shares).map(([memberId, value]) => [memberId, Number(value)]));
+      if (Object.values(normalizedShares).some(value => !Number.isFinite(value) || value < 0 || value > MAX_SHARE)) {
+        throw invalid('帳本的預設份數無效，請在 App 檢查預設份數。');
+      }
+      const record = buildExpenseRecord({
+        description, originalAmount: amount, currency: resolvedCurrency, exchangeRate: rates[resolvedCurrency],
+        payerName, shares: normalizedShares, category: category ?? inferExpenseCategory(description),
+        occurredAt: timestamp, source: 'api',
+      });
+      try {
+        validateExpenseRecord(record, context.members);
+      } catch (error) {
+        throw invalid(error.message);
+      }
+      const duplicateCandidates = findDuplicateExpenses({
+        expense: record,
+        expenses: expenses.map(expense => ({
+          ...expense, originalAmount: expense.originalAmount ?? expense.amount, currency: expense.currency || 'TWD',
+        })),
+        payerIdentityOptions: context,
+      });
+      if (duplicateCandidates.length && !force) {
+        throw new ExpenseError('POSSIBLE_DUPLICATE', '發現疑似重複支出。確認後可用原 idempotencyKey 與 force=true 再送。', {
+          book: bookSummary(selected), matches: duplicateCandidates.slice(0, 10).map(expenseSummary),
+        });
+      }
+      const expense = { ...record, creatorId: actor.uid, createdBy: `agent:${actor.name}`, appId: store.appId };
+      tx.createExpense(selected.id, id, expense);
+      tx.createOperation(id, { bookId: selected.id, fingerprint, agent: actor.name, uid: actor.uid, undone: false });
+      return { status: 'recorded', book: bookSummary(selected), id, expense: { ...expense, id } };
+    });
+  }
+
+  return {
+    add,
+    quickAdd: (actor, { text, ...options }) => add(actor, { ...options, ...parseQuickAdd(text) }),
+    listBooks: actor => store.run(async tx => (await rankedBooks(tx, await accessibleBooks(tx, actor)))
+      .map(({ book, latest }) => ({ ...bookSummary(book), latestExpenseAt: latest ? expenseSummary(latest).timestamp : null })), { readOnly: true }),
+    listMembers: (actor, { book }) => store.run(async tx => {
+      const selected = await chooseBook(tx, actor, book);
+      const context = await memberContext(tx, selected, actor.uid, await tx.getExpenses(selected.id));
+      const shares = defaultShares(context.members, context.settings.defaultShares);
+      return { book: bookSummary(selected), members: context.members.map(id => ({
+        id, name: context.getDisplayName(id), defaultShares: shares[id],
+      })) };
+    }, { readOnly: true }),
+    listExpenses: (actor, { book, limit = 10 }) => store.run(async tx => {
+      const selected = await chooseBook(tx, actor, book);
+      return { book: bookSummary(selected), expenses: (await tx.listExpenses(selected.id, limit)).map(expenseSummary) };
+    }, { readOnly: true }),
+    undo: (actor, { id }) => store.run(async tx => {
+      const operation = await tx.getOperation(id);
+      const notOwned = () => new ExpenseError('UNDO_FORBIDDEN', '只能撤銷此 agent 透過 API 建立的支出。');
+      if (!operation || operation.agent !== actor.name || operation.uid !== actor.uid) throw notOwned();
+      const book = authorizedBook(await tx.getBook(operation.bookId), actor);
+      if (operation.undone) return { status: 'already_undone', id, book: bookSummary(book) };
+      const expense = await tx.getExpense(book.id, id);
+      if (!expense) throw new ExpenseError('EXPENSE_MISSING', '這筆支出已不在帳本中。', { book: bookSummary(book) });
+      if (expense.source !== 'api' || expense.createdBy !== `agent:${actor.name}`
+        || expense.creatorId !== actor.uid || isSettlement(expense)) throw notOwned();
+      tx.moveToRecycleBin(book.id, id, createRecycleBinRecord({ expense: { ...expense, id }, deletedAt: now() }));
+      tx.markUndone(id);
+      return { status: 'undone', id, book: bookSummary(book) };
+    }),
+  };
+}
