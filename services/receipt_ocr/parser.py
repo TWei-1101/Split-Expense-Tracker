@@ -7,6 +7,7 @@ the caller can prefill a form without silently creating an incorrect expense.
 from __future__ import annotations
 
 import re
+from collections import Counter
 import math
 import json
 import urllib.error
@@ -14,7 +15,7 @@ import urllib.request
 import os
 from request_timing import stage
 from receipt_quality import receipt_warnings
-from korean_table import normalize_won, oliveyoung_store
+from korean_table import mask_card_id_rows, normalize_won, oliveyoung_store
 from korean_refund import immediate_refund
 from receipt_discounts import attach_printed_discounts, item_discount_fields, money, number, printed_receipt_discount, receipt_discount
 
@@ -24,6 +25,14 @@ WON_AMOUNT = re.compile(r"(?:[₩￦]|KRW)\s*[\d,，]+|[\d,，]+\s*(?:원|KRW)",
 KOREAN_FEES = re.compile(r"부가세|부가가치세|봉사료|(?<![A-Za-z])VAT(?![A-Za-z])", re.I)
 SUPPORTED_CURRENCIES = frozenset("TWD CNY HKD USD THB EUR CAD VND IDR JPY KRW AUD NOK".split())
 KOREAN_TOTALS = ("합계", "총액", "결제금액", "받을금액", "판매금액")
+
+KOREAN_TOTAL_ROW = re.compile(
+    r"(합\s*계(?:\s*금\s*액)?|총\s*액|결\s*제\s*금\s*액|받\s*을\s*금\s*액|판\s*매\s*금\s*액"
+    r"|받\s*은\s*금\s*액|신\s*용\s*카\s*드)"
+)
+KOREAN_TENDER_LABELS = {"받은금액", "신용카드"}
+KOREAN_PRICE_ROW = re.compile(r"(?:[₩￦]|KRW)?\s*[\d,，.]+(?:[,，.]\s*\d{3})?\s*(?:원|KRW)?", re.I)
+TOTAL_CONFLICT_WARNING = "收據上標示的總額不一致，請對照原圖確認付款金額。"
 
 TOTAL_LABEL = re.compile("|".join(KOREAN_TOTALS) + r"|(?:總(?:計|額)|总[计额]|合計|合计|應付(?:金額)?|应付(?:金额)?|TOTAL(?:\s*AMOUNT)?|AMOUNT\s+DUE)", re.I)
 AMOUNT = re.compile(r"(?<!\d)(\d{1,3}(?:,\d{3})+|\d+(?:\.\d{1,2})?)(?!\d)")
@@ -229,11 +238,13 @@ def _amount(line: str) -> int | float | None:
     normalized = re.sub(r"(?<=\d)[:;](?=\d{3}(?:\D|$))", ",", line.replace("，", ","))
     normalized = re.sub(r"(?<=\d)\.(?=\d{3}(?:\D|$))", ",", normalized)
     normalized = re.sub(r"(?<=\d),\s+(?=\d{3}(?!\d))", ",", normalized)
-    matches = AMOUNT.findall(normalized)
-    if not matches:
-        return None
-    value = float(matches[-1].replace(",", ""))
-    return int(value) if value.is_integer() else value
+    for match in reversed(AMOUNT.findall(normalized)):
+        raw = match.replace(",", "")
+        if int(raw[0]) == 0 and raw[1:2].isdigit():
+            continue
+        value = float(raw)
+        return int(value) if value.is_integer() else value
+    return None
 
 
 GENERIC_DOCUMENT_TITLES = frozenset({
@@ -339,10 +350,59 @@ def _total(lines: list[str]) -> int | float | None:
 
 def _total_with_source(lines: list[str]) -> tuple[int | float | None, bool]:
     """Return the amount and whether it is labeled or independently verified."""
+    amount, reliable, _ = _total_details(lines)
+    return amount, reliable
+
+
+def _korean_labeled_total(lines, excluded):
+    # One OCR price row can only cast one vote, even when next to two labels.
+    candidates = {}
+    for index, line in enumerate(lines):
+        label = KOREAN_TOTAL_ROW.search(line)
+        if not label or excluded.search("".join(line.split())):
+            continue
+        kind = "".join(label[0].split())
+        tail = line[label.end():].strip(" \t:：[]［］")
+        value = _amount(tail) if KOREAN_PRICE_ROW.fullmatch(tail) else None
+        price_index = index
+        if value is None and (not tail or KOREAN_PRICE_ROW.fullmatch(tail)):
+            # A padded ID jammed onto the label by OCR leaves the true price
+            # on the next row. Look across masked metadata and split fees only.
+            for following in range(index + 1, min(index + 5, len(lines))):
+                row = lines[following]
+                if not row or KOREAN_FEES.search("".join(row.split())):
+                    continue
+                if KOREAN_PRICE_ROW.fullmatch(row):
+                    price_index, value = following, _amount(row)
+                break
+            if value is None and not tail and index > 0 and KOREAN_PRICE_ROW.fullmatch(lines[index - 1]):
+                price_index, value = index - 1, _amount(lines[index - 1])
+        if value is not None:
+            # Preserve the strongest evidence if a split value is shared.
+            rank = 2 if kind in {"합계", "합계금액"} else int(kind not in KOREAN_TENDER_LABELS)
+            old = candidates.get(price_index)
+            if old is None or rank > old[1]:
+                candidates[price_index] = value, rank
+    if not any(rank > 0 for _, rank in candidates.values()):
+        return None, False
+    counts = Counter(value for value, _ in candidates.values())
+    conflict = len(counts) > 1
+    printed = {value for value, rank in candidates.values() if rank == 2}
+    if len(printed) == 1:
+        return next(iter(printed)), conflict
+    amount, count = counts.most_common(1)[0]
+    if not conflict or (count * 2 > counts.total() and (not printed or amount in printed)):
+        return amount, conflict
+    return None, True
+
+
+def _total_details(lines: list[str]) -> tuple[int | float | None, bool, bool]:
+    """Return the selected amount, its reliability and whether labels conflict."""
     # Keep row positions intact for split totals. Only mask a standalone price,
     # never a labeled total that happens to follow a fee.
-    if _currency("\n".join(lines)) == "KRW":
-        lines = [normalize_won(line) for line in lines]
+    korean = _currency("\n".join(lines)) == "KRW"
+    if korean:
+        lines = mask_card_id_rows([normalize_won(line) for line in lines])
     else:
         lines = lines.copy()
     for i in range(1, len(lines)):
@@ -365,10 +425,16 @@ def _total_with_source(lines: list[str]) -> tuple[int | float | None, bool]:
     )
     CASH_TENDERED_LABEL = re.compile(r"(?:現計|現计|お預|お預り|預|预|cash|現金|PAYMENT)", re.I)
 
+    if korean:
+        korean_total, conflict = _korean_labeled_total(lines, EXCLUDE_ROW)
+        if korean_total is not None or conflict:
+            return korean_total, korean_total is not None, conflict
+
     candidates = [
         _amount(line)
         for line in lines
         if TOTAL_LABEL.search(compact(line)) and not EXCLUDE_ROW.search(compact(line))
+        and not (korean and KOREAN_TOTAL_ROW.search(line))
     ]
 
     has_change = any(re.search(r"(?:釣|钓|お釣|お釣り|CHANGE)", line, re.I) for line in lines)
@@ -377,7 +443,7 @@ def _total_with_source(lines: list[str]) -> tuple[int | float | None, bool]:
         # OCR can split a final-total label and its value onto two lines,
         # sometimes inserting spaces inside 合計, or emitting the amount on
         # the preceding line in multi-column layouts.
-        if compact(line).upper() in FINAL_TOTAL_LABELS:
+        if compact(line).upper() in FINAL_TOTAL_LABELS and not (korean and KOREAN_TOTAL_ROW.search(line)):
             line_candidates = []
             amt_prev = None
             if index > 0:
@@ -436,10 +502,10 @@ def _total_with_source(lines: list[str]) -> tuple[int | float | None, bool]:
     if nanaco_payment is not None and cashless_rebate is not None:
         verified_total = nanaco_payment + cashless_rebate
         if labeled_total is None or labeled_total < nanaco_payment:
-            return verified_total, True
+            return verified_total, True, False
 
     if labeled_total is not None:
-        return labeled_total, True
+        return labeled_total, True, False
 
     # The Japanese RapidOCR model occasionally loses the single-character
     # final-total label (計) on narrow, phone-uploaded receipts.  In that
@@ -472,7 +538,7 @@ def _total_with_source(lines: list[str]) -> tuple[int | float | None, bool]:
             cleaned = re.sub(r"(?<=\d)\.(?=\d{3}(?:\D|$))", ",", raw_value.replace("，", ","))
             value = float(cleaned.replace(",", ""))
             currency_candidates.append(int(value) if value.is_integer() else value)
-    return max(currency_candidates, default=None), False
+    return max(currency_candidates, default=None), False, False
 
 
 def _get_minimax_key() -> str | None:
@@ -934,13 +1000,14 @@ def extract_and_translate_items(ocr_text: str) -> list[dict]:
 def parse_receipt_text(text: str, extract_items: bool = False, *, verified=None) -> dict:
     """Return form-ready receipt data, using null for fields not found."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
+    total_conflict = False
     refund = immediate_refund(text)
     if refund:
         base_total, reliable_total = refund["originalAmount"], True
     elif verified:
         base_total, reliable_total = verified["originalAmount"], True
     else:
-        base_total, reliable_total = _total_with_source(lines)
+        base_total, reliable_total, total_conflict = _total_details(lines)
 
     def _format_time(tm_match) -> str:
         hr = tm_match.group(1).zfill(2)
@@ -991,6 +1058,7 @@ def parse_receipt_text(text: str, extract_items: bool = False, *, verified=None)
             "currency": base_curr or "TWD",
             "occurredAt": occurred_at,
             "items": [],
+            **({"warnings": [TOTAL_CONFLICT_WARNING], "needsReview": True} if total_conflict else {}),
         }
 
     if verified:
@@ -1107,7 +1175,7 @@ def parse_receipt_text(text: str, extract_items: bool = False, *, verified=None)
                 if any(k in it.get("originalName", "") for k in ("軽油", "ガソリン", "レギュラー", "ハイオク")) and l_str not in it["name"]:
                     it["name"] = f"{it['name']} ({l_str})"
 
-    if not reliable_total:
+    if not reliable_total and not total_conflict:
         try:
             ai_total = float(str(structured.get("originalAmount")).replace(",", ""))
         except ValueError:
@@ -1134,6 +1202,8 @@ def parse_receipt_text(text: str, extract_items: bool = False, *, verified=None)
     else:
         discount = receipt_discount(structured, items, total) or receipt_discount({"discount": summary}, items, total)
     warnings = receipt_warnings({"originalAmount": total, "items": items, "discount": discount}, model_total)
+    if total_conflict:
+        warnings.append(TOTAL_CONFLICT_WARNING)
     if not reliable_total and total is not None:
         warnings.append("未讀到可確認的收據總額，目前金額來自 AI、備用金額或品項加總，請核對原圖。")
     if merchant_to_translate and description == merchant_to_translate:

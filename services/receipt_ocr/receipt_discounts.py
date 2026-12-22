@@ -3,6 +3,8 @@ from decimal import Decimal, InvalidOperation
 import math
 import re
 
+from korean_table import mask_card_id_rows
+
 DISCOUNT_LABEL = re.compile(r"행사|할인|쿠폰|増量|値引|割引|折扣|優惠|買一送一|discount", re.I)
 NEGATIVE_PRICE = re.compile(r"[-−－]\s*[₩￦￥¥]?\s*(\d{1,3}(?:[,，]\s*\d{3})+|\d+(?:\.\d{1,2})?)\s*(?:원|円)?$")
 FINAL_TOTAL = re.compile(r"^(?:합\s*계|총액|결제금액|合計|總計|總額|实付|實付|TOTAL)\b", re.I)
@@ -65,7 +67,7 @@ def item_discount_fields(item, amount):
 
 def attach_printed_discounts(text, items):
     """Recover a missed discount only when the preceding product and gross match."""
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    lines = mask_card_id_rows([line.strip() for line in text.splitlines() if line.strip()])
     matched = set()
     for index, line in enumerate(lines):
         if not index or not read_discount(line) or read_discount(lines[index - 1]):
@@ -114,7 +116,7 @@ def _receipt_discount_row(lines, index):
 
 
 def printed_receipt_discount(text):
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    lines = mask_card_id_rows([line.strip() for line in text.splitlines() if line.strip()])
     for index, line in enumerate(lines):
         if _receipt_discount_row(lines, index):
             return number(money(NEGATIVE_PRICE.search(line)[1]))

@@ -9,6 +9,27 @@ _LABEL = re.compile(r"(즉시환급|할인|거래금액|부가가치세|부가�
 _NUMBERED = re.compile(r"^(\d{2})\s+(.+)")
 
 
+_CARD_ID = re.compile(r"카드[/／]승인(?:번호)?|승인번호|카드번호")
+_CARD_NUMBER_ROW = re.compile(r"\d[\d*＊-]{4,}(?:\s+\d[\d*＊-]{4,})*")
+
+
+def mask_card_id_rows(lines):
+    """Blank Korean card/approval metadata and its wrapped IDs in place."""
+    masked = lines.copy()
+    for index, line in enumerate(lines):
+        label = _CARD_ID.search("".join(line.split()))
+        if not label:
+            continue
+        masked[index] = ""
+        # A combined label can wrap each of its two fields onto its own row.
+        limit = 2 if label[0].startswith(("카드/", "카드／")) and not re.search(r"\d", line) else 1
+        for following in range(index + 1, min(index + limit + 1, len(lines))):
+            if not _CARD_NUMBER_ROW.fullmatch(lines[following]):
+                break
+            masked[following] = ""
+    return masked
+
+
 def normalize_won(text):
     return re.sub(rf"(?<![\d.,])({_GROUPED})2(?=\s*$)", r"\1원", text)
 
