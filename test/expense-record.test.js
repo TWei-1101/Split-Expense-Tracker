@@ -80,6 +80,8 @@ test('validation rejects invalid API inputs and retains the form’s existing se
   assert.throws(() => validateExpenseRecord({ ...lunch, payerName: 'someone' }, members), /付款人必須/);
   assert.throws(() => validateExpenseRecord({ ...lunch, shares: { a: 0 } }, members), /大於 0/);
   assert.throws(() => validateExpenseRecord({ ...lunch, shares: { someone: 2 } }, members), /分攤者/);
+  assert.throws(() => validateExpenseRecord({ ...lunch, shares: { a: 1, b: Infinity } }, members), /份數必須/);
+  assert.throws(() => validateExpenseRecord({ ...lunch, shares: { a: 1, b: -2 } }, members), /份數必須/);
   const selfPay = { ...lunch, payerName: '__self__', shares: {} };
   assert.doesNotThrow(() => validateExpenseRecord(selfPay, members, { legacyForm: true }));
   assert.throws(() => validateExpenseRecord(selfPay, members), /付款人必須/);

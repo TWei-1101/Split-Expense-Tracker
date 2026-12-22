@@ -87,6 +87,7 @@ import { leaveGroupBook } from './lib/leave-group-book.js';
 import { createOcrRequest, ocrResponseError } from './lib/ocr-request.js';
 import { createExpenseImagePath, isGroupImagePath, deleteImageIfPresent, finalizeExpenseImageWrite, deleteRecordsWithImages } from './lib/expense-images.js';
 import { splitExpenseItems } from './lib/expense-item-split.js';
+import { HARDCODED_DEFAULT_RATES, applyShareOverrides, buildExpenseRecord, defaultShares, validateExpenseRecord } from './lib/expense-record.js';
 import { computeItemSplits, isSettlement, migrateExpenseIdentity, resolveExpenseConversion, validatePayers, getSearchSpendingSummary, matchesSearchKeyword } from './lib/expense-math.js';
 // 注意：icon 元件（CircleDollarSign / Trash2 / Plus / ...）由下方 CDN 程式碼內聯 SVG 定義，
 // 避免 lucide-react 跟內聯 SVG 撞名。
@@ -378,22 +379,6 @@ async function removeReceiptImage(path) {
         const PERMANENT_RATES_CACHE_KEY = "frankfurterPermanentExchangeRatesV2";
         // ✨ NEW: 定義記憶最後一次使用幣別的 Key
         const LAST_EXPENSE_CURRENCY_KEY = "lastExpenseCurrency";
-
-        const HARDCODED_DEFAULT_RATES = {
-            'TWD': 1.0,   // 基準貨幣：臺幣
-			'CNY': 4.5,   // 人民幣
-			'HKD': 3.9,
-            'USD': 30.5,  // 美金
-            'THB': 0.85,  // 泰銖
-            'EUR': 33.0,  // 歐元
-            'CAD': 22.5,  // 加幣
-            'VND': 0.0013, // 越南盾 (1000 VND ~ 1.3 TWD)
-            'IDR': 0.002, // 印尼盾 (1000 IDR ~ 2 TWD)
-            'JPY': 0.25,  // 日圓
-            'KRW': 0.023, // 韓元 (1000 KRW ~ 23 TWD)
-            'AUD': 20.0,  // 澳幣
-            'NOK': 2.9,   // 挪威克朗
-        };
 
         // ✨ MODIFIED: 嘗試從持久化快取讀取預設值
         let DEFAULT_EXCHANGE_RATES = (function() {
@@ -1339,10 +1324,7 @@ async function removeReceiptImage(path) {
                     const newShares = Math.max(0, currentShares + delta);
                     return {
                         ...prev,
-                        shares: {
-                            ...prev.shares,
-                            [name]: newShares,
-                        },
+                        shares: applyShareOverrides(prev.shares, { [name]: newShares }),
                     };
                 });
             };
@@ -1371,8 +1353,10 @@ async function removeReceiptImage(path) {
                     return;
                 }
 
-                if (!newExpense.description.trim() || newExpense.originalAmount <= 0 || (newExpense.payerName !== SELF_PAYER_KEY && !newExpense.payerName)) {
-                    setModalError('請輸入有效的品項、金額和付款人！');
+                try {
+                    validateExpenseRecord(newExpense, members, { legacyForm: true });
+                } catch (error) {
+                    setModalError(error.message);
                     return;
                 }
                 const occurredAt = parseExpenseDateTimeLocal(newExpense.occurredAt);
@@ -1442,27 +1426,23 @@ async function removeReceiptImage(path) {
                         itemAssignmentsToSave = itemAssignments;
                     }
 
-                    const receiptDiscounts = normalizeReceiptDiscounts(newExpense.receiptDiscounts);
-                    const expenseToSave = {
-                        description: newExpense.description,
-                        originalAmount: newExpense.originalAmount,
-                        currency: newExpense.currency,
+                    const record = buildExpenseRecord({
+                        ...newExpense,
+                        occurredAt,
                         exchangeRate: currentExchangeRate,
-                        amountInTWD: amountInTWD,
-                        category: normalizeExpenseCategory(newExpense.category),
-                        luggageId: String(newExpense.luggageId || '').trim(),
-                        taxRefund: taxRefundPreview || { eligible: false, status: 'pending' },
-                        payerName: newExpense.payerName,
-                        ...(validPayers ? { payers: validPayers } : (isEditing && expenseToEdit?.payers ? { payers: deleteField() } : {})),
-                        ...(customSplitsToSave ? { customSplits: customSplitsToSave, itemAssignments: itemAssignmentsToSave } : (isEditing && expenseToEdit?.customSplits ? { customSplits: deleteField(), itemAssignments: deleteField() } : {})),
-                        shares: customSplitsToSave ? customSplitsToSave : Object.entries(newExpense.shares).reduce((acc, [name, share]) => {
-                            if (share > 0) acc[name] = share;
-                            return acc;
-                        }, {}),
-                        timestamp: occurredAt,
-                        ...(Array.isArray(newExpense.items) && newExpense.items.length > 0 ? { items: newExpense.items } : {}),
-                        ...(receiptDiscounts.length ? { receiptDiscounts }
-                            : (isEditing && expenseToEdit?.receiptDiscounts ? { receiptDiscounts: deleteField() } : {})),
+                        taxRefund: taxRefundPreview,
+                        payers: validPayers,
+                        customSplits: customSplitsToSave,
+                        itemAssignments: itemAssignmentsToSave,
+                    }, { saved: isEditing ? expenseToEdit : null });
+
+                    const expenseToSave = {
+                        ...record,
+                        ...(!record.payers && isEditing && expenseToEdit?.payers ? { payers: deleteField() } : {}),
+                        ...(!record.customSplits && isEditing && expenseToEdit?.customSplits
+                            ? { customSplits: deleteField(), itemAssignments: deleteField() } : {}),
+                        ...(!record.receiptDiscounts && isEditing && expenseToEdit?.receiptDiscounts
+                            ? { receiptDiscounts: deleteField() } : {}),
                         ...(isEditing ? {} : { creatorId: currentUserId }),
                         appId: appId,
                         ...imageFields,
@@ -2215,11 +2195,7 @@ async function removeReceiptImage(path) {
 
             useEffect(() => {
                 if (isMemberModalOpen) {
-                    const initialShares = members.reduce((acc, name) => {
-                        const shareValue = defaultSharesConfig[name] !== undefined ? defaultSharesConfig[name] : 1;
-                        acc[name] = shareValue;
-                        return acc;
-                    }, {});
+                    const initialShares = defaultShares(members, defaultSharesConfig);
                     // Opening supplies a new member/default-share snapshot, so the modal must synchronously reset its independent draft.
                     // eslint-disable-next-line react-hooks/set-state-in-effect
                     setTempDefaultShares(initialShares);
@@ -3642,13 +3618,10 @@ async function removeReceiptImage(path) {
 			  setMembers(currentMembers);
 			}, [currentCollectionId, customMembers, isGuest, groupMembers, groupOwner, userId, expenses]);
 
-          const getInitialShares = useCallback(() => {
-            return members.reduce((acc, name) => {
-                const shareValue = defaultSharesConfig[name] !== undefined ? defaultSharesConfig[name] : 1;
-                acc[name] = shareValue;
-                return acc;
-            }, {});
-          }, [members, defaultSharesConfig]);
+          const getInitialShares = useCallback(
+            () => defaultShares(members, defaultSharesConfig),
+            [members, defaultSharesConfig],
+          );
 
 		  // --- UI 輔助 ---
           const getDisplayName = useCallback((memberId) => {
@@ -3888,13 +3861,10 @@ async function removeReceiptImage(path) {
                     newMemberList.filter(name => name.trim() !== '' && name !== currentCollectionId)
                 ));
 
-                const currentShares = {};
-                members.forEach(name => {
-                    const share = defaultSharesConfig[name] !== undefined ? defaultSharesConfig[name] : 1;
-                    if (share !== 1 && share >= 0) {
-                        currentShares[name] = share;
-                    }
-                });
+                const currentShares = Object.fromEntries(
+                    Object.entries(defaultShares(members, defaultSharesConfig))
+                        .filter(([, share]) => share !== 1 && share >= 0),
+                );
 
                 await setDoc(membersDocRef, { list: sanitizedList, defaultShares: currentShares }, { merge: false });
             } catch (e) {

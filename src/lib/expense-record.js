@@ -84,12 +84,14 @@ export function validateExpenseRecord(record, members, { legacyForm = false } = 
   if (!members.includes(record.payerName)) {
     throw new Error('付款人必須是帳本成員。');
   }
-  const participants = Object.entries(record.shares || {})
-    .filter(([, share]) => Number.isFinite(Number(share)) && Number(share) > 0);
-  if (!participants.length) {
+  const shares = Object.entries(record.shares || {}).map(([member, share]) => [member, Number(share)]);
+  if (shares.some(([, share]) => !Number.isFinite(share) || share < 0)) {
+    throw new Error('分攤份數必須是大於或等於 0 的數字。');
+  }
+  if (!shares.some(([, share]) => share > 0)) {
     throw new Error('至少一位成員的分攤份數須大於 0。');
   }
-  if (participants.some(([member]) => !members.includes(member))) {
+  if (shares.some(([member]) => !members.includes(member))) {
     throw new Error('分攤者必須是帳本成員。');
   }
 }
