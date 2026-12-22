@@ -29,6 +29,7 @@ class KoreanPhotoTests(unittest.TestCase):
         self.assertEqual(fields["currency"], "KRW")
         self.assertEqual(fields["originalAmount"], 79600)
         self.assertEqual(fields["discount"], 5000)
+        self.assertEqual(fields["receiptDiscounts"], [{"label": "即時退稅", "amount": 5000}])
         self.assertEqual([(i["quantity"], i["amount"]) for i in fields["items"]],
                          [(1, 21000), (3, 35700), (1, 11900), (1, 16000)])
         self.assertEqual([i["originalName"] for i in fields["items"]], [

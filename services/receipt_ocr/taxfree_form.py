@@ -114,6 +114,8 @@ def standalone_form(document):
     items, totals = table
     evidence = [merchant, date, *(f"{i['name']} {i['quantity']} {i['amount']}" for i in items),
                 f"판매가격 {totals['gross']}", f"즉시환급 {totals['refund']}", f"결제금액 {totals['paid']}"]
+    refund = totals["refund"]
     verified = {"description": merchant, "currency": "KRW", "originalAmount": totals["paid"],
-                "discount": totals["refund"], "items": items}
+                "discount": refund, "receiptDiscounts": [{"label": "即時退稅", "amount": refund}],
+                "items": items}
     return "\n".join(filter(None, evidence)), verified

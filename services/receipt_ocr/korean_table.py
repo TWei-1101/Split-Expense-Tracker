@@ -126,7 +126,13 @@ def verified_table(document):
     quantities = iter(item["quantity"] for item in items)
     if any(count not in quantities for count in counts):
         return None
-    return {"items": items, "originalAmount": total, "discount": discount}
+    receipt_discounts = [
+        {"label": label, "amount": summary[key]}
+        for key, label in (("즉시환급", "即時退稅"), ("할인", "折扣"))
+        if summary.get(key, 0) > 0
+    ]
+    return {"items": items, "originalAmount": total, "discount": discount,
+            "receiptDiscounts": receipt_discounts}
 
 
 def verified_emart_table(document):

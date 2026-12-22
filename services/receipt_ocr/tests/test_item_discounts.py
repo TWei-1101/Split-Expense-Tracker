@@ -28,6 +28,7 @@ class ItemDiscountTests(unittest.TestCase):
         self.assertEqual(result["items"][1]["discounts"], [{"label": "買一送一 (1+1)", "amount": 2600}])
         self.assertIn("可樂", result["items"][1]["name"])
         self.assertNotIn("discount", result)
+        self.assertNotIn("receiptDiscounts", result)
         self.assertFalse(any("總額" in warning for warning in result["warnings"]))
         self.assertEqual(model.call_args.args[1], "translate")
 
@@ -62,6 +63,7 @@ class ItemDiscountTests(unittest.TestCase):
             "items": [{"name": "COLA", "originalName": "COLA", "amount": 5200}],
         })
         self.assertEqual(fields["discount"], 2600)
+        self.assertEqual(fields["receiptDiscounts"], [{"label": "折扣", "amount": 2600}])
         self.assertNotIn("discounts", fields["items"][0])
         self.assertFalse(fields["warnings"])
 

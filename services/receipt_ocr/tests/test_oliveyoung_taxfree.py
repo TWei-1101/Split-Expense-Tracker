@@ -32,6 +32,7 @@ class OliveYoungTests(unittest.TestCase):
             result = parse_document(document)
         self.assertEqual(result["originalAmount"], 66800)
         self.assertEqual(result["discount"], 3000)
+        self.assertEqual(result["receiptDiscounts"], [{"label": "即時退稅", "amount": 3000}])
         self.assertEqual(result["description"], "Olive Young 西面Town店")
         self.assertEqual(result["originalDescription"], "올리브영 서면 타운")
         self.assertEqual(result["currency"], "KRW")

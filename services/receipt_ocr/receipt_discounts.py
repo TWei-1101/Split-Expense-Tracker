@@ -8,7 +8,8 @@ from korean_table import mask_card_id_rows
 DISCOUNT_LABEL = re.compile(r"행사|할인|쿠폰|増量|値引|割引|折扣|優惠|買一送一|discount", re.I)
 NEGATIVE_PRICE = re.compile(r"[-−－]\s*[₩￦￥¥]?\s*(\d{1,3}(?:[,，]\s*\d{3})+|\d+(?:\.\d{1,2})?)\s*(?:원|円)?$")
 FINAL_TOTAL = re.compile(r"^(?:합\s*계|총액|결제금액|合計|總計|總額|实付|實付|TOTAL)\b", re.I)
-SUMMARY_LABEL = re.compile(r"^(?:전체\s*할인|총\s*할인|즉시환급|整單折扣|總折扣|TOTAL\s+DISCOUNT)", re.I)
+IMMEDIATE_REFUND_LABEL = r"즉시\s*환급|택스\s*리펀드|Immediate\s+Tax\s+Refund"
+SUMMARY_LABEL = re.compile(rf"^(?:전체\s*할인|총\s*할인|OY\s*할인|{IMMEDIATE_REFUND_LABEL}|整單折扣|總折扣|TOTAL\s+DISCOUNT)", re.I)
 BARE_DISCOUNT = re.compile(r"^(?:할인|折扣|割引|値引|discount)\s*[:：]?\s*$", re.I)
 BUY_ONE_GET_ONE = re.compile(r"(?<!\d)1\s*\+\s*1(?!\d)")
 
@@ -115,12 +116,19 @@ def _receipt_discount_row(lines, index):
     ))
 
 
-def printed_receipt_discount(text):
+def printed_receipt_discount_entry(text):
     lines = mask_card_id_rows([line.strip() for line in text.splitlines() if line.strip()])
     for index, line in enumerate(lines):
         if _receipt_discount_row(lines, index):
-            return number(money(NEGATIVE_PRICE.search(line)[1]))
+            price = NEGATIVE_PRICE.search(line)
+            label = "即時退稅" if re.match(IMMEDIATE_REFUND_LABEL, line, re.I) else "折扣"
+            return {"label": label, "amount": number(money(price[1]))}
     return None
+
+
+def printed_receipt_discount(text):
+    entry = printed_receipt_discount_entry(text)
+    return entry["amount"] if entry else None
 
 
 def receipt_discount(structured, items, total):

@@ -17,7 +17,7 @@ from request_timing import stage
 from receipt_quality import receipt_warnings
 from korean_table import mask_card_id_rows, normalize_won, oliveyoung_store
 from korean_refund import immediate_refund
-from receipt_discounts import attach_printed_discounts, item_discount_fields, money, number, printed_receipt_discount, receipt_discount
+from receipt_discounts import attach_printed_discounts, item_discount_fields, money, number, printed_receipt_discount_entry, receipt_discount
 
 HANGUL = re.compile(r"[가-힣ㄱ-ㅎㅏ-ㅣᄀ-ᇿ]")
 KANA = re.compile(r"[ぁ-ゖァ-ヺｦ-ﾟ]")
@@ -1195,14 +1195,21 @@ def parse_receipt_text(text: str, extract_items: bool = False, *, verified=None)
     ai_currency = str(structured.get("currency", "")).strip().upper()
     currency = base_curr or (ai_currency if ai_currency in SUPPORTED_CURRENCIES else "TWD")
 
-    summary = printed_receipt_discount(text) if not verified else None
+    summary = printed_receipt_discount_entry(text) if not verified else None
     model_total = structured.get("originalAmount")
     if refund:
         discount = refund["discount"]
+        receipt_discounts = [{"label": "即時退稅", "amount": discount}]
         if money(model_total) == refund["bill"]:
             model_total = None
     else:
-        discount = receipt_discount(structured, items, total) or receipt_discount({"discount": summary}, items, total)
+        printed_amount = summary["amount"] if summary else None
+        discount = receipt_discount(structured, items, total) or receipt_discount(
+            {"discount": printed_amount}, items, total,
+        )
+        receipt_discounts = verified.get("receiptDiscounts", []) if verified else []
+        if discount and not receipt_discounts:
+            receipt_discounts = [summary] if printed_amount == discount else [{"label": "折扣", "amount": discount}]
     warnings = receipt_warnings({"originalAmount": total, "items": items, "discount": discount}, model_total)
     if total_conflict:
         warnings.append(TOTAL_CONFLICT_WARNING)
@@ -1221,7 +1228,7 @@ def parse_receipt_text(text: str, extract_items: bool = False, *, verified=None)
         "currency": currency,
         "occurredAt": occurred_at,
         "items": items,
-        **({"discount": discount} if discount else {}),
+        **({"discount": discount, "receiptDiscounts": receipt_discounts} if discount else {}),
         "warnings": warnings,
         "needsReview": bool(warnings),
     }

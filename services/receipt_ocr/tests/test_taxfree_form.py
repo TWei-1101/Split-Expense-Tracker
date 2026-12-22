@@ -38,6 +38,7 @@ class TaxFreeFormTests(unittest.TestCase):
         self.assertEqual(result["currency"], "KRW")
         self.assertEqual(result["originalAmount"], 37800)
         self.assertEqual(result["discount"], 2000)
+        self.assertEqual(result["receiptDiscounts"], [{"label": "即時退稅", "amount": 2000}])
         self.assertEqual(result["items"], [
             {"name": "衣物", "originalName": "의류", "quantity": 2, "amount": 39800}])
         self.assertIn("의류", result["ocr"]["text"])
