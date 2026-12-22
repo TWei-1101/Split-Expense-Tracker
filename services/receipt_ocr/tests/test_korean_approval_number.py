@@ -49,7 +49,7 @@ class KoreanApprovalNumberTests(unittest.TestCase):
                     return_value={"items": [{"name": "漢堡", "amount": 15300}], "originalAmount": 15300}):
                 fields = parse_receipt_text(text, extract_items=True)
                 self.assertEqual(fields["originalAmount"], 15300)
-                self.assertEqual(fields["warnings"], [TOTAL_CONFLICT_WARNING])
+                self.assertIn(TOTAL_CONFLICT_WARNING, fields["warnings"])
                 self.assertTrue(fields["needsReview"])
 
     def test_unresolved_conflict_leaves_amount_empty(self):

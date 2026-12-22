@@ -1,6 +1,7 @@
 """Verify Korean immediate tax refunds against the amount actually tendered."""
 import re
 
+from korean_table import mask_card_id_rows
 from receipt_discounts import money, number
 
 _PRICE = r"[₩￦]?\s*[-−]?\s*(\d{1,3}(?:[,.]\s*\d{3})+|\d+)\s*(?:원|KRW)?"
@@ -20,13 +21,18 @@ def _amounts(lines, labels):
             value[1] for offset in (-1, 1) if 0 <= index + offset < len(lines)
             and (value := re.fullmatch(_PRICE, lines[index + offset], re.I))
         ]
-        amounts.update(money(value.replace(".", "")) for value in candidates)
+        for value in candidates:
+            digits = re.sub(r"\D", "", value)
+            if len(digits) > 1 and int(digits[0]) == 0:
+                continue
+            amounts.add(money(digits))
     return amounts
 
 
 def immediate_refund(text):
     """Return the printed bill, tender and refund when they form one equation."""
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    # Keep row positions so a tender label cannot read across masked card IDs.
+    lines = mask_card_id_rows([line.strip() for line in text.splitlines() if line.strip()])
     bills = _amounts(lines, _BILL)
     refunds = _amounts(lines, _REFUND)
     tendered = _amounts(lines, _TENDER)

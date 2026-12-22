@@ -99,6 +99,28 @@ class OliveYoungTests(unittest.TestCase):
                 self.assertIsNone(immediate_refund(text.replace("66,800", "66,700")))
                 self.assertIsNone(immediate_refund(text.replace("-3,000", "-4,000")))
 
+    def test_card_approval_numbers_cannot_verify_a_refund(self):
+        bill = "결제금액 15,000\n즉시환급 1,126\n"
+        for tender in (
+            "승인번호\n00013874\n카드",
+            "승인번호\n13874\n카드",
+            "카드 번호\n13874\n승인금액",
+            "카드/승인번호\n47460940\n13874\n카드",
+            "승인금액 00013874",
+            "승인금액 ０００１３８７４",
+            "카드\n00013874",
+        ):
+            with self.subTest(tender=tender):
+                self.assertIsNone(immediate_refund(bill + tender))
+                self.assertEqual(parse_receipt_text(bill + tender)["originalAmount"], 15000)
+
+    def test_explicit_approval_amount_can_verify_a_refund(self):
+        text = ("결제금액 15,000\n즉시환급 1,126\n승인번호\n00013874\n"
+                "승인금액\n13,874")
+        self.assertEqual(immediate_refund(text), {
+            "bill": 15000, "originalAmount": 13874, "discount": 1126,
+        })
+
     def test_model_reports_pre_refund_bill(self):
         text = "서울식당\n결제금액 69,800\n즉시환급 3,000\n카드 66,800"
         with patch("parser.extract_structured_receipt", return_value={
