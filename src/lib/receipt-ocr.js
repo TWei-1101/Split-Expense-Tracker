@@ -77,11 +77,34 @@ function toPositiveAmount(value) {
   return Number.isFinite(amount) && amount > 0 ? amount : undefined;
 }
 
+export function normalizeReceiptDiscounts(entries) {
+  if (!Array.isArray(entries)) return [];
+  return entries
+    .map(entry => ({
+      label: typeof entry?.label === 'string' ? entry.label.trim() : '',
+      amount: toPositiveAmount(entry?.amount),
+    }))
+    .filter(entry => entry.label && entry.amount !== undefined);
+}
+
+export function receiptDiscountBreakdown(expense) {
+  const discounts = normalizeReceiptDiscounts(expense.receiptDiscounts);
+  const paidAmount = toPositiveAmount(expense.originalAmount);
+  if (!discounts.length || paidAmount === undefined) return null;
+  const grossAmount = discounts.reduce((total, entry) => total + entry.amount, paidAmount);
+  if (!Number.isFinite(grossAmount)) return null;
+  return { grossAmount, paidAmount, discounts };
+}
+
 export function normalizeReceiptOcrResult(result = {}) {
   const normalized = {};
   if (typeof result.description === 'string' && result.description.trim()) normalized.description = result.description.trim();
   const amount = toPositiveAmount(result.originalAmount ?? result.amount);
-  if (amount !== undefined) normalized.originalAmount = amount;
+  if (amount !== undefined) {
+    normalized.originalAmount = amount;
+    const breakdown = receiptDiscountBreakdown({ originalAmount: amount, receiptDiscounts: result.receiptDiscounts });
+    if (breakdown) normalized.receiptDiscounts = breakdown.discounts;
+  }
   const currency = typeof result.currency === 'string' ? result.currency.toUpperCase() : '';
   if (SUPPORTED_CURRENCIES.has(currency)) normalized.currency = currency;
   if (typeof result.category === 'string' && SUPPORTED_CATEGORIES.has(result.category)) normalized.category = result.category;
@@ -138,7 +161,11 @@ export function mergeReceiptOcrIntoExpense(expense = {}, result = {}) {
     ...fields,
     ...(fields.items !== undefined ? { items: fields.items } : {}),
     ...(fields.originalAmount !== undefined
-      ? { originalAmount: String(fields.originalAmount) }
+      ? {
+        originalAmount: String(fields.originalAmount),
+        ...(expense.receiptDiscounts !== undefined && fields.receiptDiscounts === undefined
+          ? { receiptDiscounts: [] } : {}),
+      }
       : {}),
   };
 }

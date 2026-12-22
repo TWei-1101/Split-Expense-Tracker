@@ -79,7 +79,7 @@ import {
   sortRecycleBinRecordsNewestFirst,
 } from './lib/expense-recycle-bin.js';
 import { shouldTriggerSwipeDelete } from './lib/swipe-delete.js';
-import { normalizeReceiptOcrResult, mergeReceiptOcrIntoExpense, receiptOcrReviewMessage } from './lib/receipt-ocr.js';
+import { normalizeReceiptDiscounts, normalizeReceiptOcrResult, mergeReceiptOcrIntoExpense, receiptDiscountBreakdown, receiptOcrReviewMessage } from './lib/receipt-ocr.js';
 import { buildExpenseMemberList } from './lib/expense-members.js';
 import { commitSettlementOnce } from './lib/settlement-write.js';
 import { readLastGroupBook, rememberGroupBook, restoreLastGroupBook, manualBookUrl } from './lib/last-group-book.js';
@@ -107,6 +107,31 @@ function ItemDiscountDetails({ item, currency }) {
                 </div>
             ))}
         </div>
+    );
+}
+
+function ReceiptDiscountDetails({ breakdown, currency, showPaid = true }) {
+    if (!breakdown) return null;
+    const format = amount => currency + ' ' + amount.toLocaleString('zh-TW', { maximumFractionDigits: 2 });
+    return (
+        <dl aria-label="整張收據折抵" className="my-1 space-y-0.5 text-xs">
+            <div className="flex max-w-60 justify-between gap-3 text-gray-600">
+                <dt>原價</dt>
+                <dd className="shrink-0">{format(breakdown.grossAmount)}</dd>
+            </div>
+            {breakdown.discounts.map((entry, index) => (
+                <div key={index} className="flex max-w-60 justify-between gap-3 text-red-700">
+                    <dt>{entry.label}</dt>
+                    <dd className="shrink-0">−{format(entry.amount)}</dd>
+                </div>
+            ))}
+            {showPaid && (
+                <div className="flex max-w-60 justify-between gap-3 font-semibold text-gray-800">
+                    <dt>實付</dt>
+                    <dd className="shrink-0">{format(breakdown.paidAmount)}</dd>
+                </div>
+            )}
+        </dl>
     );
 }
 
@@ -809,6 +834,7 @@ async function removeReceiptImage(path) {
                 taxRefund: { eligible: false, status: 'pending' },
                 occurredAt: formatExpenseDateTimeLocal(),
                 items: [],
+                receiptDiscounts: [],
             });
             const [isMultiPayer, setIsMultiPayer] = useState(false);
             const [customPayers, setCustomPayers] = useState({});
@@ -890,6 +916,7 @@ async function removeReceiptImage(path) {
                             taxRefund: expenseToEdit.taxRefund || { eligible: false, status: 'pending' },
                             occurredAt: formatExpenseDateTimeLocal(expenseToEdit.timestamp),
                             items: Array.isArray(expenseToEdit.items) ? expenseToEdit.items : [],
+                            receiptDiscounts: normalizeReceiptDiscounts(expenseToEdit.receiptDiscounts),
                         });
                         setCategoryWasManuallySelected(true);
                         setImagePreviewUrl(expenseToEdit.imageUrl || expenseToEdit.imageDataUrl || '');
@@ -955,6 +982,7 @@ async function removeReceiptImage(path) {
                         taxRefund: { eligible: false, status: 'pending' },
                         occurredAt: formatExpenseDateTimeLocal(),
                         items: [],
+                        receiptDiscounts: [],
 					  });
                       setCategoryWasManuallySelected(false);
                       setImagePreviewUrl('');
@@ -1414,6 +1442,7 @@ async function removeReceiptImage(path) {
                         itemAssignmentsToSave = itemAssignments;
                     }
 
+                    const receiptDiscounts = normalizeReceiptDiscounts(newExpense.receiptDiscounts);
                     const expenseToSave = {
                         description: newExpense.description,
                         originalAmount: newExpense.originalAmount,
@@ -1432,6 +1461,8 @@ async function removeReceiptImage(path) {
                         }, {}),
                         timestamp: occurredAt,
                         ...(Array.isArray(newExpense.items) && newExpense.items.length > 0 ? { items: newExpense.items } : {}),
+                        ...(receiptDiscounts.length ? { receiptDiscounts }
+                            : (isEditing && expenseToEdit?.receiptDiscounts ? { receiptDiscounts: deleteField() } : {})),
                         ...(isEditing ? {} : { creatorId: currentUserId }),
                         appId: appId,
                         ...imageFields,
@@ -1579,6 +1610,8 @@ async function removeReceiptImage(path) {
                         )}
                       </div>
                     </div>
+
+                    <ReceiptDiscountDetails breakdown={receiptDiscountBreakdown(newExpense)} currency={newExpense.currency} />
 
                     <div>
                       <label htmlFor="expense-occurred-at" className="block text-sm font-medium text-gray-700">建立日期與時間</label>
@@ -1929,6 +1962,7 @@ async function removeReceiptImage(path) {
 
                       {splitMode === 'items' ? (
                         <div className="space-y-3">
+                          <ReceiptDiscountDetails breakdown={receiptDiscountBreakdown(newExpense)} currency={newExpense.currency} />
                           <div className="bg-purple-50/70 border border-purple-200 rounded-xl p-3 space-y-2">
                             <div className="flex items-center justify-between flex-wrap gap-2 pb-1">
                               <p className="text-xs font-semibold text-purple-950 leading-relaxed">
@@ -5000,6 +5034,7 @@ async function removeReceiptImage(path) {
         const ExpenseList = memo(({ expenses, luggage, deleteExpense, startEdit, isLoading, getDisplayName, getPayerLabel, formatTimestamp, isReadOnly, clearAllExpenses, searchKeyword, setSearchKeyword, onOpenRecycleBin }) => { // ✨ 接受搜尋相關 props
             const [previewImage, setPreviewImage] = useState(null);
             const [viewingItemsExpense, setViewingItemsExpense] = useState(null);
+            const viewingItemsDiscountBreakdown = viewingItemsExpense && receiptDiscountBreakdown(viewingItemsExpense);
             // 切換金額顯示狀態：用 expenseId 記錄目前要顯示 TWD 的卡片
             const [showTwdExpenseIds, setShowTwdExpenseIds] = useState(() => new Set());
             const toggleAmountDisplay = (expenseId) => {
@@ -5402,9 +5437,12 @@ async function removeReceiptImage(path) {
 
                       const isTwd = exp.currency === DEFAULT_CURRENCY;
                       const isShowingTwd = showTwdExpenseIds.has(exp.id);
+                      const discountBreakdown = receiptDiscountBreakdown(exp);
                       const displayAmount = isShowingTwd
                         ? `${DEFAULT_CURRENCY} ${exp.amountInTWD.toFixed(0)}`
-                        : `${exp.currency} ${Math.round(exp.originalAmount).toFixed(0)}`;
+                        : discountBreakdown
+                          ? `${exp.currency} ${discountBreakdown.paidAmount.toLocaleString('zh-TW', { maximumFractionDigits: 2 })}`
+                          : `${exp.currency} ${Math.round(exp.originalAmount).toFixed(0)}`;
                       const canToggle = !isTwd;
                       const kw = searchKeyword.trim();
                       const matchingItems = kw && Array.isArray(exp.items)
@@ -5440,6 +5478,7 @@ async function removeReceiptImage(path) {
                                   ))}
                                 </div>
                               )}
+                              <ReceiptDiscountDetails breakdown={discountBreakdown} currency={exp.currency} showPaid={isShowingTwd} />
                               <p
                                 className={`text-3xl font-extrabold text-primaryColor-600 my-1 ${canToggle ? 'cursor-pointer select-none hover:underline' : ''}`}
                                 onClick={canToggle ? () => toggleAmountDisplay(exp.id) : undefined}
@@ -5449,6 +5488,7 @@ async function removeReceiptImage(path) {
                                 title={canToggle ? (isShowingTwd ? '點擊換回原幣' : '點擊切換為台幣') : undefined}
                                 aria-label={canToggle ? (isShowingTwd ? `切換回 ${exp.currency} 顯示` : `切換為台幣顯示`) : undefined}
                               >
+                                  {discountBreakdown && !isShowingTwd && <span className="text-sm mr-1.5">實付</span>}
                                   {displayAmount}
                               </p>
                               <p className="text-sm text-gray-600">
@@ -5498,14 +5538,14 @@ async function removeReceiptImage(path) {
                               <p className="text-xs text-gray-400 mt-1">
                                 <span className="font-medium">時間:</span> {formatTimestamp(exp.timestamp)}
                               </p>
-                              {Array.isArray(exp.items) && exp.items.length > 0 && (
+                              {((Array.isArray(exp.items) && exp.items.length > 0) || discountBreakdown) && (
                                 <div className="mt-2">
                                   <button
                                     type="button"
                                     onClick={() => setViewingItemsExpense(exp)}
                                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold text-primaryColor-700 bg-primaryColor-50 hover:bg-primaryColor-100 border border-primaryColor-200 transition shadow-xs cursor-pointer"
                                   >
-                                    🧾 查看明細 ({exp.items.length} 項)
+                                    🧾 查看明細{exp.items?.length > 0 && ` (${exp.items.length} 項)`}
                                   </button>
                                 </div>
                               )}
@@ -5579,9 +5619,14 @@ async function removeReceiptImage(path) {
                             <span>🧾</span> {viewingItemsExpense.description} 明細
                           </h3>
                           <p className="text-xs text-gray-500 mt-1">
-                            總金額：<span className="font-bold text-primaryColor-600 text-sm">{viewingItemsExpense.currency} {Number(viewingItemsExpense.originalAmount).toLocaleString('zh-TW')}</span>
+                            {!viewingItemsDiscountBreakdown && (
+                              <>總金額：<span className="font-bold text-primaryColor-600 text-sm">{viewingItemsExpense.currency} {Number(viewingItemsExpense.originalAmount).toLocaleString('zh-TW')}</span></>
+                            )}
                             <span className="ml-2 text-gray-400">（共 {viewingItemsExpense.items?.length || 0} 項）</span>
                           </p>
+                          <ReceiptDiscountDetails
+                            breakdown={viewingItemsDiscountBreakdown} currency={viewingItemsExpense.currency}
+                          />
                         </div>
                         <button
                           type="button"
