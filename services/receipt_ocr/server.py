@@ -15,7 +15,7 @@ from request_timing import request_timing, stage
 from receipt_quality import build_document
 from korean_table import verified_emart_table, verified_oliveyoung_table, verified_table
 from korean_refund import immediate_refund
-from receipt_privacy import sanitize_receipt
+from receipt_privacy import prepare_receipt
 from admission import Admission
 
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
@@ -179,10 +179,9 @@ def _extract_rapidocr(image_path: str) -> dict:
 
 
 def parse_document(document):
-    document = sanitize_receipt(document)
+    document, table = prepare_receipt(document)
     ocr_text = document["text"] if isinstance(document, dict) else document
-    table = None
-    if isinstance(document, dict):
+    if not table and isinstance(document, dict):
         table = (verified_oliveyoung_table(document, immediate_refund(ocr_text))
                  or verified_table(document) or verified_emart_table(document))
     fields = parse_receipt_text(ocr_text, extract_items=bool(ocr_text.strip()), verified=table)

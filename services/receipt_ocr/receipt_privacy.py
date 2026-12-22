@@ -2,6 +2,7 @@
 import re
 
 from receipt_quality import build_document
+from taxfree_form import standalone_form
 
 _TAX_FORM = re.compile(r"^\s*(?:GLOBAL\s*TAX\s*FREE|Immediate\s+Tax\s+Refund)\b", re.I | re.M)
 _PASSPORT = re.compile(r"여\s*권|pass\s*port", re.I)
@@ -48,11 +49,15 @@ def _sales_slip_boxes(document):
 
 
 def sanitize_receipt(document):
+    return prepare_receipt(document)[0]
+
+
+def prepare_receipt(document):
     """Remove tax forms before extraction and remove PII from OCR evidence."""
     if isinstance(document, str):
         if _TAX_FORM.search(document) or _PASSPORT.search(document):
-            return ""
-        return "\n".join(line for line in document.splitlines() if not _PERSONAL.search(line))
+            return standalone_form(document) or ("", None)
+        return "\n".join(line for line in document.splitlines() if not _PERSONAL.search(line)), None
 
     text = document["text"]
     lines = document.get("lines", [])
@@ -60,12 +65,16 @@ def sanitize_receipt(document):
         _TAX_FORM.match(box["text"]) or _PASSPORT.search(box["text"]) for line in lines for box in line["boxes"]
     )
     if combined:
-        document = build_document(_sales_slip_boxes(document), document.get("engine", "unknown"))
+        boxes = _sales_slip_boxes(document)
+        if not boxes:
+            text, verified = standalone_form(document) or ("", None)
+            return {"engine": document.get("engine", "unknown"), "text": text, "lines": []}, verified
+        document = build_document(boxes, document.get("engine", "unknown"))
 
     lines = document.get("lines", [])
     safe_lines = [line for line in lines if not _PERSONAL.search(line["text"])]
     if len(safe_lines) != len(lines):
-        return {**document, "lines": safe_lines, "text": "\n".join(line["text"] for line in safe_lines)}
+        return {**document, "lines": safe_lines, "text": "\n".join(line["text"] for line in safe_lines)}, None
     if not lines and _PERSONAL.search(document["text"]):
-        return {**document, "text": sanitize_receipt(document["text"])}
-    return document
+        return {**document, "text": sanitize_receipt(document["text"])}, None
+    return document, None
