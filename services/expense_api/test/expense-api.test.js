@@ -194,7 +194,7 @@ test('官方 MCP client 可認證呼叫，拒絕錯誤 token、Origin、Host 和
   const client = new Client({ name: 'expense-api-tests', version: '1.0.0' });
   await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } }));
   t.after(() => client.close());
-  assert.equal((await client.listTools()).tools.length, 6);
+  assert.equal((await client.listTools()).tools.length, 8);
   const call = args => client.callTool({ name: 'quick_add', arguments: args });
   const denied = await call({ text: '廷瑋 午餐 12000', idempotencyKey: 'one', book: 'revoked' });
   assert.equal(denied.structuredContent.code, 'BOOK_FORBIDDEN');
@@ -203,11 +203,21 @@ test('官方 MCP client 可認證呼叫，拒絕錯誤 token、Origin、Host 和
   assert.equal(store.state.operations.size, 0);
   const added = await call({ text: '廷瑋 午餐 12000', idempotencyKey: 'one' });
   assert.equal(added.structuredContent.expense.originalAmount, 12000);
+  const id = added.structuredContent.id;
+  const updated = await client.callTool({
+    name: 'update_expense', arguments: { id, amount: 6000, idempotencyKey: 'mcp-edit' },
+  });
+  assert.equal(updated.structuredContent.expense.originalAmount, 6000);
+  const settlement = await client.callTool({ name: 'get_settlement', arguments: { book: 'owner' } });
+  assert.equal(settlement.structuredContent.expenseCount, 2);
+  const page = await client.callTool({ name: 'list_expenses', arguments: { book: 'owner', limit: 1 } });
+  assert.ok(page.structuredContent.nextCursor);
+  assert.equal(page.structuredContent.expenses[0].originalAmount, 6000);
   const undid = await client.callTool({ name: 'undo_expense', arguments: { id: added.structuredContent.id } });
   assert.equal(undid.structuredContent.status, 'undone');
 });
 
-test('Firebase adapter writes the App paths and commits the recycle and ledger updates together', async () => {
+test('Firebase adapter commits each App expense write together with its ledger change', async () => {
   const artifact = 'artifacts/mock';
   const group = `${artifact}/groups/owner`;
   const documents = new Map([
@@ -260,9 +270,18 @@ test('Firebase adapter writes the App paths and commits the recycle and ledger u
   assert.equal(documents.get(active).shares.owner, 2);
   assert.equal(documents.get(ledger).agent, 'codex');
   assert.equal(commitCount, 1);
+  const patch = { id: added.id, description: '早餐', idempotencyKey: 'adapter-edit' };
+  await api.update(actor, patch);
+  assert.equal(documents.get(active).description, '早餐');
+  assert.equal(documents.get(active).updatedBy, 'agent:codex');
+  assert.equal([...documents.values()].find(value => value.kind === 'update').expenseId, added.id);
+  assert.equal(commitCount, 2);
+  assert.equal((await api.update(actor, patch)).status, 'already_updated');
+  assert.equal(commitCount, 2);
   await api.undo(actor, { id: added.id });
   assert.equal(documents.has(active), false);
   assert.equal(documents.get(recycled).expense.creatorId, 'owner');
+  assert.equal(documents.get(recycled).expense.description, '早餐');
   assert.equal(documents.get(ledger).undone, true);
-  assert.equal(commitCount, 2);
+  assert.equal(commitCount, 3);
 });

@@ -159,7 +159,7 @@ function expenseSummary(expense) {
 function fullExpenseSummary(expense, rates) {
   const normalized = normalizeStoredExpense(expense, rates);
   return {
-    ...expenseSummary(normalized),
+    ...expenseSummary(expense),
     amountInTWD: normalized.amountInTWD, exchangeRate: normalized.exchangeRate, shares: normalized.shares,
     customSplits: expense.customSplits ?? null, payers: expense.payers ?? null, category: expense.category || 'other',
     isSettlement: isSettlement(expense), createdBy: expense.createdBy ?? null, source: expense.source ?? null,
@@ -275,7 +275,7 @@ export function createExpenseService(store, { getRates = createRateProvider(), n
 
   async function update(actor, input) {
     const { id, idempotencyKey, description, amount, currency, payer, shareOverrides, category, force = false } = input;
-    if ([description, amount, currency, payer, shareOverrides, category].every(value => value === undefined)) {
+    if ([description, amount, currency, payer, category].every(value => value === undefined) && !shareOverrides?.length) {
       throw invalid('請指定至少一項要修改的欄位。');
     }
     if (isSettlement(input)) throw invalid('記帳 API 無法修改支出為結清紀錄。');
@@ -320,9 +320,13 @@ export function createExpenseService(store, { getRates = createRateProvider(), n
       }
 
       const patch = {
-        description: record.description, originalAmount: record.originalAmount, currency: record.currency,
-        exchangeRate: record.exchangeRate, amountInTWD: record.amountInTWD, payerName: record.payerName,
-        category: record.category,
+        ...(description !== undefined ? { description: record.description } : {}),
+        ...(moneyChanged ? {
+          originalAmount: record.originalAmount, currency: record.currency,
+          exchangeRate: record.exchangeRate, amountInTWD: record.amountInTWD,
+        } : {}),
+        ...(payer !== undefined ? { payerName: record.payerName } : {}),
+        ...(category !== undefined ? { category: record.category } : {}),
         ...(shareOverrides?.length ? { shares: record.shares } : {}),
         updatedBy: `agent:${actor.name}`, updatedAt,
       };

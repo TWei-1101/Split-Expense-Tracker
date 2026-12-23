@@ -3501,8 +3501,8 @@ async function removeReceiptImage(path) {
 			  const fetchedExpenses = snapshot.docs.map(docSnap => {
 				const data = docSnap.data();
 				return normalizeStoredExpense({
-				  ...data,
 				  id: docSnap.id,
+				  ...data,
 				  timestamp: data.timestamp ? data.timestamp.toDate() : null,
 				}, DEFAULT_EXCHANGE_RATES);
 			  });

@@ -5,6 +5,7 @@ import { createServer } from 'vite';
 import react from '@vitejs/plugin-react';
 import { createExpenseService } from '../expense-service.js';
 import { actor, memoryStore } from '../test/memory-store.js';
+import { seedSettlementFixture } from '../test/settlement-fixture.js';
 
 const store = memoryStore({ empty: true });
 const api = createExpenseService(store, {
@@ -12,6 +13,8 @@ const api = createExpenseService(store, {
 });
 await api.quickAdd(actor, { text: '廷瑋 午餐 12000', book: 'owner', currency: 'KRW', idempotencyKey: 'browser-lunch' });
 await api.quickAdd(actor, { text: '廷瑋 郁軒2 郁傑0 晚餐 30000', idempotencyKey: 'browser-dinner' });
+seedSettlementFixture(store);
+const apiSettlement = await api.getSettlement(actor, { book: 'owner' });
 const fixture = {
   group: store.state.books.get('owner'),
   profiles: store.state.profiles,
@@ -57,15 +60,24 @@ try {
   await dinner.getByText('KRW 30000', { exact: true }).waitFor({ state: 'visible' });
   await dinner.getByText('郁軒 (2份)', { exact: false }).waitFor({ state: 'visible' });
   assert.equal(await dinner.getByText('郁傑 (0份)', { exact: false }).count(), 0);
-  // Lunch allocates 180 and 60 to the two debtors; dinner adds 500 to 郁軒.
-  const settlement = page.locator('div.bg-yellow-50').filter({ hasText: '郁軒' });
-  await settlement.getByText('TWD 680', { exact: true }).waitFor({ state: 'visible' });
-  await page.locator('div.bg-yellow-50').filter({ hasText: '郁傑' })
-    .getByText('TWD 60', { exact: true }).waitFor({ state: 'visible' });
+  // Read every recommendation the real App rendered, including order, names
+  // and amount. Both surfaces use the same mixed fixture.
+  const displayedTransfers = page.locator('div.bg-yellow-50').filter({
+    has: page.getByText('應付給', { exact: true }),
+  });
+  await displayedTransfers.first().waitFor({ state: 'visible' });
+  const transfers = await displayedTransfers.evaluateAll(cards => cards.map(card => {
+    const [names, amount] = card.querySelectorAll('p');
+    const [fromName, , toName] = [...names.querySelectorAll('span')].map(span => span.textContent);
+    return { fromName, toName, amount: Number(amount.textContent.trim().replace(/^TWD /, '')) };
+  }));
+  assert.deepEqual(transfers, apiSettlement.settlements.map(({ fromName, toName, amount }) => ({
+    fromName, toName, amount,
+  })));
   await dinner.getByRole('button', { name: '編輯支出' }).click();
   await page.getByRole('dialog').getByText(badge, { exact: true }).waitFor({ state: 'visible' });
   assert.deepEqual(errors, []);
-  console.info('Playwright verified both API formats, agent badges, and TWD 680/60 balances against mocked Firebase.');
+  console.info('Playwright matched every App transfer and verified agent badges against the mixed settlement fixture.');
 } catch (error) {
   if (page) console.error({ errors, visibleText: (await page.locator('body').innerText()).slice(0, 1600) });
   throw error;
