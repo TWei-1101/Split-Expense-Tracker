@@ -88,7 +88,7 @@ import { copyShareUrl, ensureGroupShortCode, generateShortCode, resolveShareCode
 import { createOcrRequest, ocrResponseError } from './lib/ocr-request.js';
 import { createExpenseImagePath, isGroupImagePath, deleteImageIfPresent, finalizeExpenseImageWrite, deleteRecordsWithImages } from './lib/expense-images.js';
 import { splitExpenseItems } from './lib/expense-item-split.js';
-import { HARDCODED_DEFAULT_RATES, applyShareOverrides, buildExpenseRecord, defaultShares, validateExpenseRecord } from './lib/expense-record.js';
+import { HARDCODED_DEFAULT_RATES, applyShareOverrides, buildExpenseRecord, defaultShares, normalizeStoredExpense, validateExpenseRecord } from './lib/expense-record.js';
 import { computeItemSplits, isSettlement, migrateExpenseIdentity, resolveExpenseConversion, validatePayers, getSearchSpendingSummary, matchesSearchKeyword } from './lib/expense-math.js';
 // 注意：icon 元件（CircleDollarSign / Trash2 / Plus / ...）由下方 CDN 程式碼內聯 SVG 定義，
 // 避免 lucide-react 跟內聯 SVG 撞名。
@@ -3500,23 +3500,11 @@ async function removeReceiptImage(path) {
 			  setIsOnline(!snapshot.metadata.fromCache);
 			  const fetchedExpenses = snapshot.docs.map(docSnap => {
 				const data = docSnap.data();
-				const timestamp = data.timestamp ? data.timestamp.toDate() : null;
-
-				const originalAmount = data.originalAmount !== undefined ? data.originalAmount : data.amount;
-				const currency = data.currency || DEFAULT_CURRENCY;
-				const exchangeRate = data.exchangeRate || (DEFAULT_EXCHANGE_RATES[currency] || 1.0);
-				const amountInTWD = data.amountInTWD !== undefined ? data.amountInTWD : originalAmount * exchangeRate;
-
-				return {
-				  id: docSnap.id,
+				return normalizeStoredExpense({
 				  ...data,
-				  originalAmount: typeof originalAmount === 'number' ? originalAmount : parseFloat(originalAmount || 0),
-				  currency: currency,
-				  exchangeRate: exchangeRate,
-				  amountInTWD: typeof amountInTWD === 'number' ? amountInTWD : parseFloat(amountInTWD || 0),
-				  shares: data.shares || {},
-				  timestamp: timestamp,
-				};
+				  id: docSnap.id,
+				  timestamp: data.timestamp ? data.timestamp.toDate() : null,
+				}, DEFAULT_EXCHANGE_RATES);
 			  });
 			  setExpenses(fetchedExpenses);
 			  setExpensesSnapshotCollectionId(currentCollectionId);

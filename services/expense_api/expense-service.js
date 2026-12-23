@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { buildExpenseRecord, defaultShares, applyShareOverrides, validateExpenseRecord,
-  HARDCODED_DEFAULT_RATES } from '../../src/lib/expense-record.js';
+  HARDCODED_DEFAULT_RATES, normalizeStoredExpense } from '../../src/lib/expense-record.js';
 import { buildExpenseMemberList, expenseMemberDisplayName } from '../../src/lib/expense-members.js';
 import { findDuplicateExpenses, expenseTimestampToDate } from '../../src/lib/duplicate-expenses.js';
 import { inferExpenseCategory } from '../../src/lib/expense-categories.js';
-import { DEFAULT_SELF_PAYER_KEY } from '../../src/lib/settlement.js';
+import { calculateBalances, calculateSettlements, DEFAULT_SELF_PAYER_KEY } from '../../src/lib/settlement.js';
 import { isSettlement } from '../../src/lib/expense-math.js';
 import { createRecycleBinRecord } from '../../src/lib/expense-recycle-bin.js';
 import { normalizeFrankfurterRates } from '../../src/lib/currency.js';
+import { decodeCursor, expensePage } from './expense-page.js';
 
 export class ExpenseError extends Error {
   constructor(code, message, details = {}) {
@@ -19,6 +20,8 @@ export class ExpenseError extends Error {
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const bookSummary = ({ id, name }) => ({ id, name });
+const overridesFingerprint = entries => entries.map(({ member, shares }) => [member, shares])
+  .sort(([a], [b]) => a.localeCompare(b));
 const byTime = expense => expenseTimestampToDate(expense?.timestamp)?.getTime() ?? -Infinity;
 const positiveAmount = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,6})?$/;
 const overrideToken = /^(.+?)([+-]?\d+(?:\.\d+)?)$/;
@@ -153,6 +156,80 @@ function expenseSummary(expense) {
   };
 }
 
+function fullExpenseSummary(expense, rates) {
+  const normalized = normalizeStoredExpense(expense, rates);
+  return {
+    ...expenseSummary(normalized),
+    amountInTWD: normalized.amountInTWD, exchangeRate: normalized.exchangeRate, shares: normalized.shares,
+    customSplits: expense.customSplits ?? null, payers: expense.payers ?? null, category: expense.category || 'other',
+    isSettlement: isSettlement(expense), createdBy: expense.createdBy ?? null, source: expense.source ?? null,
+    receiptDiscounts: expense.receiptDiscounts ?? [],
+    ...(Array.isArray(expense.items) ? { items: expense.items } : {}),
+  };
+}
+
+function resolveShares(base, shareOverrides, context) {
+  const overrides = new Map();
+  for (const { member, shares } of shareOverrides) {
+    const memberId = resolveMember(member, context);
+    if (overrides.has(memberId)) throw invalid('同一成員的份數只能覆寫一次。');
+    overrides.set(memberId, shares);
+  }
+  const shares = applyShareOverrides(base, Object.fromEntries(overrides));
+  const normalized = Object.fromEntries(Object.entries(shares).map(([id, value]) => [id, Number(value)]));
+  if (Object.values(normalized).some(value => !Number.isFinite(value) || value < 0 || value > MAX_SHARE)) {
+    throw invalid('帳本的分攤份數無效，請在 App 檢查份數。');
+  }
+  return normalized;
+}
+
+function validateRecord(record, members) {
+  if (record.payerName === DEFAULT_SELF_PAYER_KEY) throw invalid('付款人必須是實際帳本成員。');
+  try {
+    validateExpenseRecord(record, members);
+  } catch (error) {
+    throw invalid(error.message);
+  }
+}
+
+function checkDuplicates(record, expenses, context, selected, force, excludeExpenseId) {
+  if (force) return;
+  const matches = findDuplicateExpenses({
+    expense: record,
+    expenses: expenses.map(expense => ({
+      ...expense, originalAmount: expense.originalAmount ?? expense.amount, currency: expense.currency || 'TWD',
+    })),
+    payerIdentityOptions: context, excludeExpenseId,
+  });
+  if (matches.length) {
+    const confirmation = excludeExpenseId ? '' : '指定回傳的帳本 ID，';
+    throw new ExpenseError('POSSIBLE_DUPLICATE',
+      `發現疑似重複支出。確認後請${confirmation}沿用 idempotencyKey 並設定 force=true 再送。`, {
+        book: bookSummary(selected), matches: matches.slice(0, 10).map(expenseSummary),
+      });
+  }
+}
+
+async function ownedExpenseOperation(tx, actor, id, action) {
+  const denied = () => new ExpenseError(
+    action === 'update' ? 'UPDATE_FORBIDDEN' : 'UNDO_FORBIDDEN',
+    `只能${action === 'update' ? '修改' : '撤銷'}此 agent 透過 API 建立的支出。`,
+  );
+  const operation = await tx.getOperation(id);
+  if (!operation || operation.kind === 'update' || operation.agent !== actor.name || operation.uid !== actor.uid) {
+    throw denied();
+  }
+  return { operation, book: authorizedBook(await tx.getBook(operation.bookId), actor), denied };
+}
+
+async function readOwnedExpense(tx, actor, book, id, denied) {
+  const expense = await tx.getExpense(book.id, id);
+  if (!expense) throw new ExpenseError('EXPENSE_MISSING', '這筆支出已不在帳本中。', { book: bookSummary(book) });
+  if (expense.source !== 'api' || expense.createdBy !== `agent:${actor.name}`
+    || expense.creatorId !== actor.uid || isSettlement(expense)) throw denied();
+  return expense;
+}
+
 export function createExpenseService(store, { getRates = createRateProvider(), now = () => new Date() } = {}) {
   async function add(actor, input) {
     if (isSettlement(input)) throw invalid('記帳 API 無法建立結清紀錄。');
@@ -160,14 +237,14 @@ export function createExpenseService(store, { getRates = createRateProvider(), n
       shareOverrides = [] } = input;
     const id = hash([actor.uid, actor.name, idempotencyKey]);
     const fingerprint = hash([book, payer, description, amount, currency, category,
-      shareOverrides.map(({ member, shares }) => [member, shares]).sort(([a], [b]) => a.localeCompare(b))]);
+      overridesFingerprint(shareOverrides)]);
     const rates = await getRates();
     const timestamp = now();
     return store.run(async tx => {
       const saved = await tx.getOperation(id);
       if (saved) {
         const savedBook = authorizedBook(await tx.getBook(saved.bookId), actor);
-        if (saved.fingerprint !== fingerprint) {
+        if (saved.kind === 'update' || saved.fingerprint !== fingerprint) {
           throw new ExpenseError('IDEMPOTENCY_CONFLICT', '此 idempotencyKey 已用於不同的支出。', { book: bookSummary(savedBook) });
         }
         return { status: saved.undone ? 'already_undone' : 'already_recorded', id, book: bookSummary(savedBook) };
@@ -180,45 +257,80 @@ export function createExpenseService(store, { getRates = createRateProvider(), n
       const resolvedCurrency = currency ?? latest?.currency ?? 'TWD';
       const context = await memberContext(tx, selected, actor.uid, expenses);
       const payerName = resolveMember(payer, context);
-      if (payerName === DEFAULT_SELF_PAYER_KEY) throw invalid('付款人必須是實際帳本成員。');
-      const overrides = new Map();
-      for (const { member, shares } of shareOverrides) {
-        const memberId = resolveMember(member, context);
-        if (overrides.has(memberId)) throw invalid('同一成員的份數只能覆寫一次。');
-        overrides.set(memberId, shares);
-      }
       const configured = defaultShares(context.members, context.settings.defaultShares);
-      const shares = applyShareOverrides(configured, Object.fromEntries(overrides));
-      const normalizedShares = Object.fromEntries(Object.entries(shares).map(([memberId, value]) => [memberId, Number(value)]));
-      if (Object.values(normalizedShares).some(value => !Number.isFinite(value) || value < 0 || value > MAX_SHARE)) {
-        throw invalid('帳本的預設份數無效，請在 App 檢查預設份數。');
-      }
+      const shares = resolveShares(configured, shareOverrides, context);
       const record = buildExpenseRecord({
         description, originalAmount: amount, currency: resolvedCurrency, exchangeRate: rates[resolvedCurrency],
-        payerName, shares: normalizedShares, category: category ?? inferExpenseCategory(description),
+        payerName, shares, category: category ?? inferExpenseCategory(description),
         occurredAt: timestamp, source: 'api',
       });
-      try {
-        validateExpenseRecord(record, context.members);
-      } catch (error) {
-        throw invalid(error.message);
-      }
-      const duplicateCandidates = findDuplicateExpenses({
-        expense: record,
-        expenses: expenses.map(expense => ({
-          ...expense, originalAmount: expense.originalAmount ?? expense.amount, currency: expense.currency || 'TWD',
-        })),
-        payerIdentityOptions: context,
-      });
-      if (duplicateCandidates.length && !force) {
-        throw new ExpenseError('POSSIBLE_DUPLICATE', '發現疑似重複支出。確認後請指定回傳的帳本 ID，沿用 idempotencyKey 並設定 force=true 再送。', {
-          book: bookSummary(selected), matches: duplicateCandidates.slice(0, 10).map(expenseSummary),
-        });
-      }
+      validateRecord(record, context.members);
+      checkDuplicates(record, expenses, context, selected, force);
       const expense = { ...record, creatorId: actor.uid, createdBy: `agent:${actor.name}`, appId: store.appId };
       tx.createExpense(selected.id, id, expense);
       tx.createOperation(id, { bookId: selected.id, fingerprint, agent: actor.name, uid: actor.uid, undone: false });
       return { status: 'recorded', book: bookSummary(selected), id, expense: { ...expense, id } };
+    });
+  }
+
+  async function update(actor, input) {
+    const { id, idempotencyKey, description, amount, currency, payer, shareOverrides, category, force = false } = input;
+    if ([description, amount, currency, payer, shareOverrides, category].every(value => value === undefined)) {
+      throw invalid('請指定至少一項要修改的欄位。');
+    }
+    if (isSettlement(input)) throw invalid('記帳 API 無法修改支出為結清紀錄。');
+    const requestId = hash([actor.uid, actor.name, idempotencyKey]);
+    const fingerprint = hash([id, description, amount, currency, payer, category,
+      shareOverrides === undefined ? null : overridesFingerprint(shareOverrides)]);
+    const updatedAt = now();
+    return store.run(async tx => {
+      const { operation, book, denied } = await ownedExpenseOperation(tx, actor, id, 'update');
+      if (operation.undone) throw denied();
+      const expense = await readOwnedExpense(tx, actor, book, id, denied);
+      const previous = await tx.getOperation(requestId);
+      if (previous) {
+        if (previous.kind !== 'update' || previous.expenseId !== id || previous.fingerprint !== fingerprint) {
+          throw new ExpenseError('IDEMPOTENCY_CONFLICT', '此 idempotencyKey 已用於不同的帳本操作。', { book: bookSummary(book) });
+        }
+        return { status: 'already_updated', id, book: bookSummary(book) };
+      }
+
+      const expenses = await tx.getExpenses(book.id);
+      const context = await memberContext(tx, book, actor.uid, expenses);
+      const rates = await getRates();
+      const saved = normalizeStoredExpense(expense, rates);
+      const newAmount = amount ?? saved.originalAmount;
+      const newCurrency = currency ?? saved.currency;
+      const payerName = payer === undefined ? saved.payerName : resolveMember(payer, context);
+      const splitDetails = [saved.payers, saved.customSplits].some(value => value && Object.keys(value).length);
+      const moneyChanged = newAmount !== saved.originalAmount || newCurrency !== saved.currency;
+      if ((splitDetails && (payerName !== saved.payerName || shareOverrides?.length)) ||
+        (moneyChanged && (splitDetails || saved.items?.length || saved.receiptDiscounts?.length || saved.taxRefund?.eligible))) {
+        throw invalid('此筆含共同付款、品項分帳或收據／退稅明細，請在 App 修改相關欄位。');
+      }
+      const shares = shareOverrides === undefined ? saved.shares : resolveShares(saved.shares, shareOverrides, context);
+      const record = buildExpenseRecord({
+        description: description ?? saved.description,
+        originalAmount: newAmount, currency: newCurrency, exchangeRate: rates[newCurrency],
+        payerName, shares, category: category ?? saved.category, customSplits: saved.customSplits,
+      }, { saved });
+      validateRecord(record, context.members);
+      if (moneyChanged || payerName !== saved.payerName || (category !== undefined && record.category !== saved.category)) {
+        checkDuplicates(record, expenses, context, book, force, id);
+      }
+
+      const patch = {
+        description: record.description, originalAmount: record.originalAmount, currency: record.currency,
+        exchangeRate: record.exchangeRate, amountInTWD: record.amountInTWD, payerName: record.payerName,
+        category: record.category,
+        ...(shareOverrides?.length ? { shares: record.shares } : {}),
+        updatedBy: `agent:${actor.name}`, updatedAt,
+      };
+      tx.updateExpense(book.id, id, patch);
+      tx.createOperation(requestId, {
+        kind: 'update', expenseId: id, bookId: book.id, fingerprint, agent: actor.name, uid: actor.uid,
+      });
+      return { status: 'updated', book: bookSummary(book), id, expense: { ...expense, ...patch, id } };
     });
   }
 
@@ -235,20 +347,42 @@ export function createExpenseService(store, { getRates = createRateProvider(), n
         id, name: context.getDisplayName(id), defaultShares: shares[id],
       })) };
     }, { readOnly: true }),
-    listExpenses: (actor, { book, limit = 10 }) => store.run(async tx => {
+    getSettlement: (actor, { book }) => store.run(async tx => {
       const selected = await chooseBook(tx, actor, book);
-      return { book: bookSummary(selected), expenses: (await tx.listExpenses(selected.id, limit)).map(expenseSummary) };
+      const expenses = await tx.getExpenses(selected.id);
+      const { members, getDisplayName } = await memberContext(tx, selected, actor.uid, expenses);
+      // The App feeds all expenses to settlement, including repayments. The
+      // shared calculator handles self-paid records and ignores tax refunds.
+      const rates = await getRates();
+      const balances = calculateBalances(members, expenses.map(expense => normalizeStoredExpense(expense, rates)),
+        { selfPayerKey: DEFAULT_SELF_PAYER_KEY });
+      return {
+        book: bookSummary(selected), currency: 'TWD', expenseCount: expenses.length,
+        members: members.map(id => ({ id, name: getDisplayName(id) })),
+        balances: members.map(memberId => ({ memberId, name: getDisplayName(memberId), balance: balances[memberId] })),
+        settlements: calculateSettlements(balances).map(transfer => ({
+          ...transfer, fromName: getDisplayName(transfer.from), toName: getDisplayName(transfer.to),
+        })),
+      };
     }, { readOnly: true }),
+    listExpenses: (actor, { book, cursor, limit = 50 }) => store.run(async tx => {
+      const after = cursor === undefined ? null : decodeCursor(cursor);
+      if (cursor !== undefined && !after) throw new ExpenseError('INVALID_CURSOR', '請使用 list_expenses 回傳的 nextCursor。');
+      // Pin implicit selections to the first page's book and recheck access.
+      const selected = after && book === undefined
+        ? authorizedBook(actor.bookIds.includes(after.book) ? await tx.getBook(after.book) : null, actor)
+        : await chooseBook(tx, actor, book);
+      if (after && after.book !== selected.id) throw new ExpenseError('INVALID_CURSOR', '游標與指定帳本不符。');
+      const expenses = await tx.getExpenses(selected.id);
+      const { page, ...pagination } = expensePage(expenses, selected.id, limit, after?.position);
+      const rates = await getRates();
+      return { book: bookSummary(selected), expenses: page.map(expense => fullExpenseSummary(expense, rates)), ...pagination };
+    }, { readOnly: true }),
+    update,
     undo: (actor, { id }) => store.run(async tx => {
-      const operation = await tx.getOperation(id);
-      const notOwned = () => new ExpenseError('UNDO_FORBIDDEN', '只能撤銷此 agent 透過 API 建立的支出。');
-      if (!operation || operation.agent !== actor.name || operation.uid !== actor.uid) throw notOwned();
-      const book = authorizedBook(await tx.getBook(operation.bookId), actor);
+      const { operation, book, denied } = await ownedExpenseOperation(tx, actor, id, 'undo');
       if (operation.undone) return { status: 'already_undone', id, book: bookSummary(book) };
-      const expense = await tx.getExpense(book.id, id);
-      if (!expense) throw new ExpenseError('EXPENSE_MISSING', '這筆支出已不在帳本中。', { book: bookSummary(book) });
-      if (expense.source !== 'api' || expense.createdBy !== `agent:${actor.name}`
-        || expense.creatorId !== actor.uid || isSettlement(expense)) throw notOwned();
+      const expense = await readOwnedExpense(tx, actor, book, id, denied);
       tx.moveToRecycleBin(book.id, id, createRecycleBinRecord({ expense: { ...expense, id }, deletedAt: now() }));
       tx.markUndone(id);
       return { status: 'undone', id, book: bookSummary(book) };

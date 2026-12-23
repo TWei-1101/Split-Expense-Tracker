@@ -25,8 +25,6 @@ export function createFirestoreStore({ db, auth, appId }) {
         getBook: async id => bookFrom(await transaction.get(groupRef(id))),
         getExpenses: async id => (await transaction.get(expensesRef(id))).docs.map(expenseFrom),
         getExpense: async (book, id) => expenseFrom(await transaction.get(expensesRef(book).doc(id))),
-        listExpenses: async (book, limit) =>
-          (await transaction.get(expensesRef(book).orderBy('timestamp', 'desc').limit(limit))).docs.map(expenseFrom),
         latestExpense: async book => {
           const query = expensesRef(book).orderBy('timestamp', 'desc').limit(25);
           let page = await transaction.get(query);
@@ -64,6 +62,7 @@ export function createFirestoreStore({ db, auth, appId }) {
         getOperation: async id => (await transaction.get(operationRef(id))).data(),
         createOperation: (id, record) => transaction.create(operationRef(id), record),
         createExpense: (book, id, record) => transaction.create(expensesRef(book).doc(id), record),
+        updateExpense: (book, id, patch) => transaction.update(expensesRef(book).doc(id), patch),
         moveToRecycleBin: (book, id, record) => {
           transaction.create(groupRef(book).collection('expense-recycle-bin').doc(id), record);
           transaction.delete(expensesRef(book).doc(id));

@@ -19,6 +19,23 @@ export const HARDCODED_DEFAULT_RATES = Object.freeze({
   NOK: 2.9,
 });
 
+// Read the stored amounts the same way for the App and the settlement API,
+// including older documents that predate originalAmount and amountInTWD.
+export function normalizeStoredExpense(expense, rates = HARDCODED_DEFAULT_RATES) {
+  const originalAmount = expense.originalAmount !== undefined ? expense.originalAmount : expense.amount;
+  const currency = expense.currency || 'TWD';
+  const exchangeRate = expense.exchangeRate || rates[currency] || 1;
+  const amountInTWD = expense.amountInTWD !== undefined ? expense.amountInTWD : originalAmount * exchangeRate;
+  return {
+    ...expense,
+    originalAmount: typeof originalAmount === 'number' ? originalAmount : parseFloat(originalAmount || 0),
+    currency,
+    exchangeRate,
+    amountInTWD: typeof amountInTWD === 'number' ? amountInTWD : parseFloat(amountInTWD || 0),
+    shares: expense.shares || {},
+  };
+}
+
 export function defaultShares(members, defaultSharesConfig = {}) {
   return Object.fromEntries(members.map(member => {
     const configured = Object.hasOwn(defaultSharesConfig, member) ? defaultSharesConfig[member] : undefined;

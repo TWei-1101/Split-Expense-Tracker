@@ -40,7 +40,6 @@ export function memoryStore({ empty = false } = {}) {
           getBook: async id => next.books.get(id),
           getExpenses: async id => expenses(id),
           getExpense: async (book, id) => groupExpenses(book).get(id),
-          listExpenses: async (book, limit) => newest(book).slice(0, limit),
           latestExpense: async id => newest(id).find(expense => !isSettlement(expense)),
           getSettings: async id => next.settings.get(id) || { list: [], defaultShares: {} },
           getProfiles: async () => next.profiles,
@@ -50,6 +49,10 @@ export function memoryStore({ empty = false } = {}) {
           createExpense: (book, id, record) => {
             write();
             groupExpenses(book).set(id, { ...record, id });
+          },
+          updateExpense: (book, id, patch) => {
+            write();
+            groupExpenses(book).set(id, { ...groupExpenses(book).get(id), ...patch });
           },
           moveToRecycleBin: (book, id, record) => {
             write();
