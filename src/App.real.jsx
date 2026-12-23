@@ -84,6 +84,7 @@ import { buildExpenseMemberList, expenseMemberDisplayName } from './lib/expense-
 import { commitSettlementOnce } from './lib/settlement-write.js';
 import { readLastGroupBook, rememberGroupBook, restoreLastGroupBook, manualBookUrl } from './lib/last-group-book.js';
 import { leaveGroupBook } from './lib/leave-group-book.js';
+import { copyShareUrl, ensureGroupShortCode, generateShortCode, resolveShareCode, shareLinkUrl } from './lib/group-share-link.js';
 import { createOcrRequest, ocrResponseError } from './lib/ocr-request.js';
 import { createExpenseImagePath, isGroupImagePath, deleteImageIfPresent, finalizeExpenseImageWrite, deleteRecordsWithImages } from './lib/expense-images.js';
 import { splitExpenseItems } from './lib/expense-item-split.js';
@@ -482,14 +483,16 @@ async function removeReceiptImage(path) {
 			}
 		};
 
-        // --- 分享連結用的短代碼產生器 ---
-        const generateShortCode = (length = 6) => {
-            const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 避免 O/0、I/1 等混淆
-            let result = '';
-            for (let i = 0; i < length; i++) {
-                result += chars.charAt(Math.floor(Math.random() * chars.length));
-            }
-            return result;
+        const shareCodeQueries = (db, readDocs = getDocs) => {
+            const find = async (kind, code) => {
+                const ref = collection(db, `artifacts/${appId}/${kind}`);
+                const snapshot = await readDocs(query(ref, where('shortCode', '==', code), limit(1)));
+                return snapshot.docs[0]?.id || null;
+            };
+            return {
+                findUser: code => find('users', code),
+                findGroup: code => find('groups', code),
+            };
         };
 
 
@@ -2574,7 +2577,14 @@ async function removeReceiptImage(path) {
 		  useEffect(() => () => toastController.clear(), [toastController]);
           
           const [currentCollectionId, setCurrentCollectionId] = useState(() => ownBookBootstrap?.uid || null); // 目前正在檢視的 groupId
-		  const [currentCollectionShortCode, setCurrentCollectionShortCode] = useState(() => ownBookBootstrap?.ownShortCode || null); // 分享用短代碼
+          const [linkedBookCode, setLinkedBookCode] = useState(() => ownBookBootstrap
+              ? { id: ownBookBootstrap.uid, code: ownBookBootstrap.ownShortCode } : null);
+          const [groupBookCode, setGroupBookCode] = useState(null);
+          const currentCollectionShortCode = (linkedBookCode?.id === currentCollectionId && linkedBookCode.code)
+              || (groupBookCode?.id === currentCollectionId && groupBookCode.code) || null;
+          const [manualShareLink, setManualShareLink] = useState(null);
+          const [sharingBookId, setSharingBookId] = useState(null);
+          const shareRequestRef = useRef(null);
 		  // Do not paint collection-scoped state until both listeners have
 		  // hydrated the exact collection requested by the current URL.
 		  const [groupSnapshotCollectionId, setGroupSnapshotCollectionId] = useState(null);
@@ -2877,14 +2887,10 @@ async function removeReceiptImage(path) {
 
                     if (shortCodeFromPath) {
                       try {
-                        // 用短代碼查出擁有者的 userId
-                        const q = query(usersRef, where('shortCode', '==', shortCodeFromPath), limit(1));
-                        const snap = await getDocs(q);
-                        if (!snap.empty) {
-                          const doc = snap.docs[0];
-                          targetCollectionId = doc.id;
-                          const data = doc.data() || {};
-                          targetShortCode = data.shortCode || shortCodeFromPath;
+                        const sharedBookId = await resolveShareCode(shortCodeFromPath, shareCodeQueries(_db));
+                        if (sharedBookId) {
+                          targetCollectionId = sharedBookId;
+                          targetShortCode = shortCodeFromPath;
                         } else if (isAnon) { // MODIFIED: 訪客模式下找不到就切回訪客預設
                             setError('找不到對應的分帳簿，已切回訪客模式。');
                         } else { // MODIFIED: 登入用戶找不到就切回自己的
@@ -2897,8 +2903,7 @@ async function removeReceiptImage(path) {
                     } else if (shareId) {
                       // 舊版連結：?shareId=UID 還是可以用
                       targetCollectionId = shareId;
-                      // 清掉舊版 query，避免之後重複解析
-                      window.history.replaceState(null, '', url.pathname);
+                      if (shareId !== user.uid) targetShortCode = null;
                     }
 
                     if (!isAnon && !shortCodeFromPath && !shareId) {
@@ -2937,7 +2942,7 @@ async function removeReceiptImage(path) {
                     // UI still renders the old shared book.  The resolved
                     // target is authoritative after a successful sign-in.
                     setCurrentCollectionId(targetCollectionId);
-                    setCurrentCollectionShortCode(targetShortCode);
+                    setLinkedBookCode(targetShortCode ? { id: targetCollectionId, code: targetShortCode } : null);
                     cacheSignedInUser(user, {
                       // Never allow a shared-book visit to overwrite the
                       // authenticated user's offline bootstrap target.
@@ -2975,13 +2980,10 @@ async function removeReceiptImage(path) {
 
                     if (shortCodeFromPath) {
                         try {
-                            const q = query(usersRef, where('shortCode', '==', shortCodeFromPath), limit(1));
-                            const snap = await getDocs(q);
-                            if (!snap.empty) {
-                                const doc = snap.docs[0];
-                                targetCollectionId = doc.id;
-                                const data = doc.data() || {};
-                                targetShortCode = data.shortCode || shortCodeFromPath;
+                            const sharedBookId = await resolveShareCode(shortCodeFromPath, shareCodeQueries(_db));
+                            if (sharedBookId) {
+                                targetCollectionId = sharedBookId;
+                                targetShortCode = shortCodeFromPath;
                             } else {
                                 setError('找不到對應的分帳簿，已切回訪客模式。');
                             }
@@ -2991,11 +2993,10 @@ async function removeReceiptImage(path) {
                         }
                     } else if (shareId) {
                         targetCollectionId = shareId;
-                        window.history.replaceState(null, '', url.pathname);
                     }
 
                     setCurrentCollectionId(targetCollectionId);
-                    setCurrentCollectionShortCode(targetShortCode);
+                    setLinkedBookCode(targetShortCode ? { id: targetCollectionId, code: targetShortCode } : null);
                   }
                 } catch (e) {
                     // Handle anonymous sign-in failure (e.g., Firebase config issue)
@@ -3045,6 +3046,7 @@ async function removeReceiptImage(path) {
 				const data = snap.data();
 				const owner = data.owner || null;
 				const members = Array.isArray(data.members) ? data.members : [];
+                setGroupBookCode(data.shortCode ? { id: currentCollectionId, code: data.shortCode } : null);
 
 				// owner 也確保在 members 裡（避免 owner 不見）
 				const mergedMembers = members.includes(owner)
@@ -3075,6 +3077,7 @@ async function removeReceiptImage(path) {
 				}
 			  } else {
 				console.warn("Group doc not found:", currentCollectionId);
+                setGroupBookCode(null);
 				setGroupOwner(null);
 				setGroupMembers([]);
 				setGroupName('分帳記帳簿');
@@ -3149,12 +3152,12 @@ async function removeReceiptImage(path) {
 		  setGroupOwner(null);
 		  setGroupMembers([]);
 		  setCurrentCollectionId(nextGroupId);
-		  // 現有短連結只對應使用者的預設帳本；切到其他帳本時不產生錯誤分享連結。
-		  setCurrentCollectionShortCode(null);
+		  // 已儲存的群組代碼由對應帳本的 snapshot 帶回。
+		  setLinkedBookCode(null);
 		  if (nextGroupId === userId) {
 		    try {
 		      const userSnap = await getDoc(doc(db, `artifacts/${appId}/users/${userId}`));
-		      setCurrentCollectionShortCode(userSnap.exists() ? (userSnap.data()?.shortCode || null) : null);
+		      setLinkedBookCode({ id: nextGroupId, code: userSnap.data()?.shortCode || null });
 		    } catch (switchError) {
 		      console.warn('讀取預設帳本分享代碼失敗：', switchError);
 		    }
@@ -3183,7 +3186,7 @@ async function removeReceiptImage(path) {
 		    setCurrentCollectionId(groupRef.id);
             rememberGroupBook(userId, groupRef.id);
             window.history.replaceState(null, '', manualBookUrl(window.location.href));
-		    setCurrentCollectionShortCode(null);
+		    setLinkedBookCode(null);
 		    setToastMessage(`已建立「${groupBook.name}」`);
 		  } catch (createError) {
 		    console.error('建立新帳本失敗：', createError);
@@ -3223,7 +3226,7 @@ async function removeReceiptImage(path) {
                 setGroupOwner(null);
                 setGroupMembers([]);
                 setCurrentCollectionId(nextBook.id);
-                setCurrentCollectionShortCode(null);
+                setLinkedBookCode(null);
                 rememberGroupBook(userId, nextBook.id);
                 window.history.replaceState(null, '', manualBookUrl(window.location.href));
                 setIsGroupBookMenuOpen(false);
@@ -3293,7 +3296,7 @@ async function removeReceiptImage(path) {
 		          setCurrentCollectionId(nextBook.id);
                   rememberGroupBook(userId, nextBook.id);
                   window.history.replaceState(null, '', manualBookUrl(window.location.href));
-		          setCurrentCollectionShortCode(null);
+		          setLinkedBookCode(null);
 		          setIsGroupBookMenuOpen(false);
 		          setToastMessage('帳本已刪除。');
 		        },
@@ -4328,39 +4331,77 @@ async function removeReceiptImage(path) {
 			  isGuest,
 			}); // 使用者的預設帳本不必等待 group snapshot 才能判定
 
-			// 複製分享連結（移到 header 使用）
-			const handleCopyShareLink = useCallback(() => {
-			  if (!userId || !currentCollectionId || !currentCollectionShortCode || isGuest) return; // MODIFIED: 訪客不能複製
+            const copyBookLink = useCallback(async (id, url) => {
+              let clipboard;
+              try { clipboard = navigator.clipboard; } catch { /* Try the legacy fallback. */ }
+              if (await copyShareUrl(url, { clipboard, document })) {
+                setManualShareLink(null);
+                setToastMessage('✨ 分享連結已複製！');
+              } else {
+                setManualShareLink({ id, url });
+                setToastMessage('無法自動複製，請長按下方連結複製。');
+              }
+            }, [setToastMessage]);
 
-			  // 修正為複製短代碼路徑連結
-			  const url = new URL(window.location.href);
-			  let rootPath = url.pathname;
-			  const marker = '/g/';
-			  const idx = rootPath.indexOf(marker);
-			  if (idx !== -1) {
-				rootPath = rootPath.slice(0, idx);
-			  }
-			  if (!rootPath.endsWith('/')) {
-				rootPath = rootPath + '/';
-			  }
-			  // 組裝新的短代碼分享連結
-			  const shareUrl = `${window.location.origin}${rootPath}g/${currentCollectionShortCode}`;
+			const handleCopyShareLink = useCallback(async () => {
+              if (!userId || isGuest) {
+                setToastMessage('請登入後再分享帳本。');
+                return;
+              }
+              if (!db || !currentCollectionId) {
+                setToastMessage('帳本尚未載入，請稍後再試。');
+                return;
+              }
+              if (shareRequestRef.current) {
+                setToastMessage('正在準備分享連結，請稍候。');
+                return;
+              }
 
-			  const tempInput = document.createElement('textarea');
-			  tempInput.value = shareUrl;
-			  document.body.appendChild(tempInput);
-			  tempInput.select();
-
-			  try {
-				document.execCommand('copy');
-				setToastMessage('✨ 分享連結已複製！');
-			  } catch (err) {
-				console.error('無法複製連結', err);
-				setToastMessage('複製失敗，請手動複製網址。');
-			  }
-
-			  document.body.removeChild(tempInput);
-			}, [userId, currentCollectionId, currentCollectionShortCode, setToastMessage, isGuest]);
+              const id = currentCollectionId;
+              const href = window.location.href;
+              shareRequestRef.current = id;
+              setSharingBookId(id);
+              setManualShareLink(null);
+              try {
+                let code = currentCollectionShortCode;
+                if (!code) {
+                  const account = await getDoc(doc(db, `artifacts/${appId}/users/${id}`));
+                  code = account.data()?.shortCode;
+                }
+                if (!code && id !== userId) {
+                  const groupRef = doc(db, `artifacts/${appId}/groups/${id}`);
+                  code = await ensureGroupShortCode({
+                    userId,
+                    readGroup: async () => (await getDoc(groupRef)).data(),
+                    ...shareCodeQueries(db, getDocsFromServer),
+                    saveIfMissing: candidate => runTransaction(db, async tx => {
+                      const group = (await tx.get(groupRef)).data();
+                      if (group?.shortCode) return group.shortCode;
+                      if (!Array.isArray(group?.members) || !group.members.includes(userId)) {
+                        throw new Error('只有帳本成員可以建立分享連結。');
+                      }
+                      tx.update(groupRef, { shortCode: candidate });
+                      return candidate;
+                    }),
+                  });
+                }
+                if (!code) {
+                  setToastMessage('尚未取得此帳本的分享代碼，請重新連線後再試。');
+                  return;
+                }
+                setLinkedBookCode({ id, code });
+                await copyBookLink(id, shareLinkUrl(href, code));
+              } catch (error) {
+                const message = !navigator.onLine ? '請連線後再取得分享連結。'
+                  : error.code === 'permission-denied' ? '只有帳本成員可以建立分享連結。'
+                  : error.code ? '目前無法取得分享連結，請稍後再試。'
+                  : error.message || '目前無法取得分享連結，請稍後再試。';
+                setToastMessage(message);
+              } finally {
+                shareRequestRef.current = null;
+                setSharingBookId(null);
+              }
+			}, [db, userId, currentCollectionId, currentCollectionShortCode, isGuest, copyBookLink, setToastMessage]);
 
 			// 返回自己的記帳簿（加入 confirm modal）
 			const handleReturnToOwn = useCallback(() => {
@@ -4663,7 +4704,7 @@ async function removeReceiptImage(path) {
 						<button
 						  type="button"
 						  onClick={handleCopyShareLink}
-						  disabled={isGuest}
+						  disabled={isGuest || Boolean(sharingBookId && sharingBookId === currentCollectionId)}
 						  className={
                             "mt-1 inline-flex items-center px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold border bg-white transition " +
                             (isGuest ? "text-gray-400 border-gray-300 cursor-not-allowed" : "text-primaryColor-700 border-primaryColor-400 hover:bg-primaryColor-50")
@@ -4671,7 +4712,7 @@ async function removeReceiptImage(path) {
 						  title={isGuest ? "請登入後再分享" : "生成並複製這本記帳簿的分享連結"}
 						>
 						  <Share2 className="w-4 h-4 mr-1" />
-						  點擊複製連結
+						  {sharingBookId && sharingBookId === currentCollectionId ? '正在準備連結…' : '點擊複製連結'}
 						</button>
 					</div>
 				  </div>
@@ -4729,6 +4770,21 @@ async function removeReceiptImage(path) {
                         <p className="font-semibold">錯誤提示:</p>
                         <p className="text-sm">{error}</p>
                     </div>
+                )}
+
+                {manualShareLink?.id === currentCollectionId && (
+                  <div className="mt-4 rounded-lg border border-primaryColor-200 bg-white p-3 text-sm">
+                    <label htmlFor="manual-share-link" className="font-medium text-gray-800">請長按分享連結複製</label>
+                    <div className="mt-1 flex flex-wrap gap-2">
+                      <input id="manual-share-link" type="url" readOnly value={manualShareLink.url}
+                        onFocus={event => event.currentTarget.select()}
+                        className="min-w-0 flex-1 rounded border border-gray-300 p-2 text-gray-800" />
+                      <button type="button" onClick={() => copyBookLink(manualShareLink.id, manualShareLink.url)}
+                        className="rounded border border-primaryColor-300 px-2 py-1 text-primaryColor-700">再試一次</button>
+                      <button type="button" onClick={() => setManualShareLink(null)}
+                        className="rounded px-2 py-1 text-gray-600">關閉</button>
+                    </div>
+                  </div>
                 )}
 
                 {/* NEW: 複製連結成功或失敗的訊息提示 (Toast 效果) - 保持全域，用於登入/登出/複製 */}
